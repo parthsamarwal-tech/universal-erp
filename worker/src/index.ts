@@ -38,7 +38,7 @@ function decodeJsonPart<T>(value: string): T {
 
 async function getSigningKeys(): Promise<JsonWebKey[]> {
   if (cachedKeys && Date.now() - keysFetchedAt < 60 * 60 * 1000) return cachedKeys;
-  const response = await fetch(JWKS_URL, { cf: { cacheTtl: 3600, cacheEverything: true } });
+  const response = await fetch(JWKS_URL);
   if (!response.ok) throw new Error("Unable to load Firebase signing keys");
   const data = await response.json() as { keys?: JsonWebKey[] };
   if (!data.keys?.length) throw new Error("Firebase signing keys unavailable");
