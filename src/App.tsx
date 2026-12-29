@@ -1,48 +1,120 @@
-import { useEffect, useState } from "react";
-import { onAuthStateChanged, signOut, type User } from "firebase/auth";
+import { useCallback, useEffect, useState } from "react";
+import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from "firebase/auth";
 import { auth } from "./firebase";
 
-const modules = [
-  ["Building2", "Company & Branches", "Multi-company setup and branch administration"],
-  ["Users", "People & HR", "Employees, roles, payroll and accountability"],
-  ["Wallet", "Finance", "Accounts, billing, expenses and cashflow"],
-  ["Package", "Inventory", "Items, warehouses, purchasing and stock"],
-  ["ChartNoAxesCombined", "Analytics", "MIS dashboards and business intelligence"],
-  ["Workflow", "Automation", "Approvals, alerts and scheduled workflows"]
-];
+type Tenant = { id: string; name: string; slug: string; status: "active" | "suspended"; created_at?: string };
+type Branch = { id: string; tenantId: string; name: string; code: string; address?: string | null; status: string };
+const API = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+
+async function api<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
+  if (!API) throw new Error("API URL is not configured. Set VITE_API_BASE_URL.");
+  const token = await user.getIdToken();
+  const response = await fetch(`${API}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers || {}) }
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  return data as T;
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [role, setRole] = useState("");
   const [apiStatus, setApiStatus] = useState("Checking API…");
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [selected, setSelected] = useState("");
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [companyName, setCompanyName] = useState("");
+  const [companySlug, setCompanySlug] = useState("");
+  const [branchName, setBranchName] = useState("");
+  const [branchCode, setBranchCode] = useState("");
+  const [branchAddress, setBranchAddress] = useState("");
+  const [notice, setNotice] = useState("");
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
-  useEffect(() => {
-    const base = import.meta.env.VITE_API_BASE_URL;
-    fetch(`${base}/health`).then(r => {
-      if (!r.ok) throw new Error("API unavailable");
-      return r.json();
-    }).then(() => setApiStatus("Cloudflare API connected"))
-      .catch(() => setApiStatus("API not connected yet"));
+
+  const loadTenants = useCallback(async (current: User) => {
+    const result = await api<{ tenants: Tenant[] }>(current, "/api/admin/tenants");
+    setTenants(result.tenants);
   }, []);
 
-  return <div className="shell">
-    <aside className="sidebar">
-      <div className="brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div>
-      <div className="nav-label">WORKSPACE</div>
-      <a className="nav active">◫　Overview</a>
-      <a className="nav">▦　All modules</a>
-      <a className="nav">♙　Users & access</a>
-      <a className="nav">⚙　Settings</a>
-      <div className="sidebar-foot">Secure multi-tenant workspace</div>
-    </aside>
-    <main className="main">
-      <header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>Business overview</h1><p>One platform to manage every business.</p></div>
-        <div className="account">{user ? <><span>{user.email}</span><button onClick={() => signOut(auth)}>Sign out</button></> : <span>Firebase authentication setup pending</span>}</div>
-      </header>
-      <section className="hero"><div><span className="pill">MULTI-INDUSTRY ERP</span><h2>Run every operation.<br/>From one workspace.</h2><p>Connect your companies, teams, finance and operations in one secure platform.</p></div><div className="hero-art"><div className="orbit o1"></div><div className="orbit o2"></div><div className="core">U</div></div></section>
-      <section className="section-head"><div><h2>Core business modules</h2><p>Industry packages can be enabled per company.</p></div><span className="status">{apiStatus}</span></section>
-      <section className="cards">{modules.map(([icon, title, desc], i) => <article className="module" key={title}><div className={`module-icon c${i}`}>{["▣","♙","₹","▤","▥","↗"][i]}</div><h3>{title}</h3><p>{desc}</p><span className="soon">Foundation module</span></article>)}</section>
-      <footer>Universal ERP · Foundation build · Firebase + Cloudflare</footer>
-    </main>
-  </div>;
+  const loadSession = useCallback(async (current: User) => {
+    try {
+      const session = await api<{ globalRole: string }>(current, "/api/session");
+      setRole(session.globalRole);
+      setApiStatus("Cloudflare API connected");
+      if (session.globalRole === "super_admin") await loadTenants(current);
+    } catch (error) {
+      setApiStatus("API setup required");
+      setNotice(error instanceof Error ? error.message : "Unable to connect to API");
+    }
+  }, [loadTenants]);
+
+  useEffect(() => {
+    if (user) void loadSession(user);
+    else { setRole(""); setTenants([]); setBranches([]); setSelected(""); }
+  }, [user, loadSession]);
+
+  useEffect(() => {
+    if (!user || !selected || role !== "super_admin") { setBranches([]); return; }
+    void api<{ branches: Branch[] }>(user, `/api/admin/tenants/${selected}/branches`)
+      .then(result => setBranches(result.branches))
+      .catch(error => setNotice(error instanceof Error ? error.message : "Unable to load branches"));
+  }, [user, selected, role]);
+
+  async function login(event: React.FormEvent) {
+    event.preventDefault(); setBusy(true); setLoginError("");
+    try { await signInWithEmailAndPassword(auth, email.trim(), password); setPassword(""); }
+    catch { setLoginError("Sign-in failed. Check your email and password, and confirm Firebase Email/Password sign-in is enabled."); }
+    finally { setBusy(false); }
+  }
+
+  async function createCompany(event: React.FormEvent) {
+    event.preventDefault(); if (!user) return; setBusy(true); setNotice("");
+    try {
+      await api(user, "/api/admin/tenants", { method: "POST", body: JSON.stringify({ name: companyName, slug: companySlug }) });
+      setCompanyName(""); setCompanySlug(""); await loadTenants(user); setNotice("Company created successfully.");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Company creation failed"); }
+    finally { setBusy(false); }
+  }
+
+  async function createBranch(event: React.FormEvent) {
+    event.preventDefault(); if (!user || !selected) return; setBusy(true); setNotice("");
+    try {
+      await api(user, `/api/admin/tenants/${selected}/branches`, { method: "POST", body: JSON.stringify({ name: branchName, code: branchCode, address: branchAddress }) });
+      const result = await api<{ branches: Branch[] }>(user, `/api/admin/tenants/${selected}/branches`);
+      setBranches(result.branches); setBranchName(""); setBranchCode(""); setBranchAddress(""); setNotice("Branch created successfully.");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Branch creation failed"); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleTenant(tenant: Tenant) {
+    if (!user) return; setBusy(true); setNotice("");
+    try {
+      await api(user, `/api/admin/tenants/${tenant.id}`, { method: "PATCH", body: JSON.stringify({ status: tenant.status === "active" ? "suspended" : "active" }) });
+      await loadTenants(user); setNotice("Company status updated.");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Status update failed"); }
+    finally { setBusy(false); }
+  }
+
+  if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
+
+  return <div className="shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><div className="nav-label">ADMINISTRATION</div><div className="nav active">▦　Overview</div><div className="nav">▣　Companies</div><div className="nav">⌘　Branches</div><div className="nav">♙　Users & access</div><div className="nav">⚙　Settings</div><div className="sidebar-foot">Multi-tenant control centre</div></aside>
+    <main className="main"><header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>Super Admin Console</h1><p>Manage companies and their operating branches.</p></div><div className="account"><span>{user.email}</span><button onClick={() => signOut(auth)}>Sign out</button></div></header>
+      <section className="hero admin-hero"><div><span className="pill">GLOBAL ADMINISTRATION</span><h2>One control centre.<br/>Every business.</h2><p>Provision companies, manage branch structures and monitor tenant access.</p></div><div className="hero-art"><div className="orbit o1"/><div className="orbit o2"/><div className="core">U</div></div></section>
+      <div className="section-head"><div><h2>Platform status</h2><p>Live connection and current access level.</p></div><span className="status">{apiStatus}</span></div>
+      {notice && <div className="notice">{notice}</div>}
+      {role !== "super_admin" ? <section className="panel access-panel"><div className="module-icon c2">!</div><h2>Super Admin access required</h2><p>Your signed-in account does not currently have the global Super Admin role. Ask the platform owner to provision access through the secure bootstrap process.</p></section> : <>
+        <section className="stats"><article><span>Total companies</span><strong>{tenants.length}</strong><small>Registered workspaces</small></article><article><span>Active companies</span><strong>{tenants.filter(t => t.status === "active").length}</strong><small>Currently enabled</small></article><article><span>Suspended companies</span><strong>{tenants.filter(t => t.status === "suspended").length}</strong><small>Access paused</small></article></section>
+        <section className="admin-grid"><article className="panel"><div className="panel-heading"><div><h2>Create company</h2><p>Add a new tenant workspace.</p></div><span className="module-icon c0">＋</span></div><form className="stack-form" onSubmit={createCompany}><label>Company name<input value={companyName} onChange={e => setCompanyName(e.target.value)} required minLength={2} maxLength={120} placeholder="Example Business Pvt Ltd"/></label><label>Company URL slug<input value={companySlug} onChange={e => setCompanySlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={60} placeholder="example-business"/></label><button className="primary" disabled={busy}>Create company</button></form></article>
+        <article className="panel"><div className="panel-heading"><div><h2>Company directory</h2><p>Select a company to manage its branches.</p></div><span className="module-icon c1">▣</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className={`tenant-row ${selected === t.id ? "selected" : ""}`} key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span><button className="text-button" disabled={busy} onClick={() => void toggleTenant(t)}>{t.status === "active" ? "Suspend" : "Activate"}</button></div>) : <p className="empty">No companies created yet.</p>}</div></article></section>
+        {selected && <section className="panel branch-panel"><div className="panel-heading"><div><h2>Branch management</h2><p>{tenants.find(t => t.id === selected)?.name || "Selected company"}</p></div><span className="module-icon c3">⌘</span></div><form className="branch-form" onSubmit={createBranch}><label>Branch name<input value={branchName} onChange={e => setBranchName(e.target.value)} required minLength={2} placeholder="Head Office"/></label><label>Branch code<input value={branchCode} onChange={e => setBranchCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))} required pattern="[A-Z0-9_-]{2,20}" maxLength={20} placeholder="HO01"/></label><label>Address<input value={branchAddress} onChange={e => setBranchAddress(e.target.value)} placeholder="Branch address"/></label><button className="primary" disabled={busy}>Add branch</button></form><div className="branch-list">{branches.length ? branches.map(b => <div className="branch-row" key={b.id}><div><b>{b.name}</b><small>{b.address || "No address provided"}</small></div><span>{b.code}</span></div>) : <p className="empty">No branches added for this company.</p>}</div></section>}
+      </>}
+      <footer>Universal ERP · Super Admin foundation · Firebase + Cloudflare D1</footer>
+    </main></div>;
 }
