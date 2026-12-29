@@ -1,0 +1,28 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberOf(tenantId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid));
+    }
+
+    // Tenant data is private to authenticated members of that tenant.
+    match /tenants/{tenantId}/{document=**} {
+      allow read, write: if memberOf(tenantId);
+    }
+
+    // Tenant membership records are provisioned by trusted server-side workflows.
+    match /tenants/{tenantId}/members/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

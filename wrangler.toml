@@ -1,0 +1,9 @@
+name = "universal-erp-api"
+main = "worker/src/index.ts"
+compatibility_date = "2026-12-29"
+
+[vars]
+ALLOWED_ORIGIN = "http://localhost:5173"
+
+# Add production secrets with `wrangler secret put ...`.
+# Never commit credentials or service-account JSON files.
