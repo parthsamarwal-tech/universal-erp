@@ -45,6 +45,7 @@ export default function App() {
   const [inviteError, setInviteError] = useState("");
   const [inviteComplete, setInviteComplete] = useState(false);
   const [inviteMessage, setInviteMessage] = useState("");
+  const [emailVerificationStatus, setEmailVerificationStatus] = useState<"checking" | "verified" | "unverified" | "signed-out">("checking");
   const [inviteMode, setInviteMode] = useState<"create" | "signin">("create");
   // Re-fetch tenant memberships immediately after an invitation is activated.
   const [authRefresh, setAuthRefresh] = useState(0);
@@ -61,12 +62,36 @@ export default function App() {
   }, [inviteId]);
 
   useEffect(() => {
-    if (!inviteId || !user) return;
+    if (!inviteId) return;
     let active = true;
-    void user.reload().then(() => user.getIdToken(true)).then(() => {
-      if (active) { setAuthRefresh(value => value + 1); setInviteMessage(user.emailVerified ? "Email verified. Activating your company access…" : "Please verify your email using the link sent to your inbox."); }
-    }).catch(() => undefined);
-    return () => { active = false; };
+    const checkVerification = async () => {
+      try {
+        let current = auth.currentUser;
+        if (!current) {
+          if (active) setEmailVerificationStatus("signed-out");
+          return;
+        }
+        await current.reload();
+        current = auth.currentUser;
+        if (!current) {
+          if (active) setEmailVerificationStatus("signed-out");
+          return;
+        }
+        await current.getIdToken(true);
+        if (!active) return;
+        const verified = Boolean(auth.currentUser?.emailVerified);
+        setEmailVerificationStatus(verified ? "verified" : "unverified");
+        setAuthRefresh(value => value + 1);
+        if (verified) setInviteMessage("Email verified. Activating your company access…");
+        else setInviteMessage("Firebase reports that this email is not verified yet. Use the latest verification email, then this page will check again.");
+      } catch {
+        if (active) setEmailVerificationStatus("unverified");
+      }
+    };
+    void checkVerification();
+    const onFocus = () => { void checkVerification(); };
+    window.addEventListener("focus", onFocus);
+    return () => { active = false; window.removeEventListener("focus", onFocus); };
   }, [inviteId, user?.uid]);
 
   useEffect(() => {
@@ -239,7 +264,7 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  if (inviteId) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Secure invitation</small></div></div>{inviteLoading ? <><h1>Loading invitation…</h1><p>Please wait while we verify your invitation.</p></> : inviteComplete ? <><span className="eyebrow">INVITATION ACCEPTED</span><h1>Welcome to {inviteInfo?.company}</h1><p>{inviteMessage || `Your company access has been activated as ${inviteInfo?.role}.`}</p><button className="primary full" onClick={() => { window.history.replaceState({}, "", "/"); setInviteComplete(false); }}>Continue to sign in</button></> : inviteInfo ? <><span className="eyebrow">YOU’RE INVITED</span><h1>Join {inviteInfo.company}</h1><p>You have been invited as <b>{inviteInfo.role}</b>. Use <b>{inviteInfo.email}</b> to continue.</p>{inviteMessage && <div className="notice">{inviteMessage}</div>}<form onSubmit={acceptInvitation}><label>Email address<input type="email" value={inviteInfo.email} readOnly/></label><label>{inviteMode === "create" ? "Create password" : "Account password"}<input type="password" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} required minLength={6} autoComplete={inviteMode === "create" ? "new-password" : "current-password"} placeholder="At least 6 characters"/></label>{inviteError && <div className="error">{inviteError}</div>}<button className="primary full" disabled={busy}>{busy ? "Please wait…" : inviteMode === "create" ? "Create account & continue" : "Sign in & continue"}</button>{inviteMode === "signin" && <button type="button" className="text-button" onClick={() => { setInviteMode("create"); setInviteError(""); }}>Create a new account instead</button>}</form>{user && user.email?.toLowerCase() === inviteInfo.email.toLowerCase() && <button type="button" className="primary full" disabled={busy} onClick={refreshAndAcceptInvitation}>{busy ? "Checking verification…" : "I have verified my email — activate access"}</button>}</> : <><h1>Invitation unavailable</h1><p>{inviteError || "This invitation link is not valid."}</p></>}<small className="login-foot">Only the invited email address can activate this invitation.</small></section></main>;
+  if (inviteId) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Secure invitation</small></div></div>{inviteLoading ? <><h1>Loading invitation…</h1><p>Please wait while we verify your invitation.</p></> : inviteComplete ? <><span className="eyebrow">INVITATION ACCEPTED</span><h1>Welcome to {inviteInfo?.company}</h1><p>{inviteMessage || `Your company access has been activated as ${inviteInfo?.role}.`}</p><button className="primary full" onClick={() => { window.history.replaceState({}, "", "/"); setInviteComplete(false); }}>Continue to sign in</button></> : inviteInfo ? <><span className="eyebrow">YOU’RE INVITED</span><h1>Join {inviteInfo.company}</h1><p>You have been invited as <b>{inviteInfo.role}</b>. Use <b>{inviteInfo.email}</b> to continue.</p><div className={`notice verification-status ${emailVerificationStatus === "verified" ? "success" : ""}`} role="status" aria-live="polite"><b>Email verification:</b> {emailVerificationStatus === "checking" ? "Checking Firebase…" : emailVerificationStatus === "verified" ? "Verified ✓" : emailVerificationStatus === "signed-out" ? "Sign in with the invited email to check status." : "Not verified yet"}{user && <small> · {user.email}</small>}</div>{inviteMessage && <div className="notice">{inviteMessage}</div>}<form onSubmit={acceptInvitation}><label>Email address<input type="email" value={inviteInfo.email} readOnly/></label><label>{inviteMode === "create" ? "Create password" : "Account password"}<input type="password" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} required minLength={6} autoComplete={inviteMode === "create" ? "new-password" : "current-password"} placeholder="At least 6 characters"/></label>{inviteError && <div className="error">{inviteError}</div>}<button className="primary full" disabled={busy}>{busy ? "Please wait…" : inviteMode === "create" ? "Create account & continue" : "Sign in & continue"}</button>{inviteMode === "signin" && <button type="button" className="text-button" onClick={() => { setInviteMode("create"); setInviteError(""); }}>Create a new account instead</button>}</form>{user && user.email?.toLowerCase() === inviteInfo.email.toLowerCase() && <button type="button" className="primary full" disabled={busy} onClick={refreshAndAcceptInvitation}>{busy ? "Checking verification…" : "I have verified my email — activate access"}</button>}</> : <><h1>Invitation unavailable</h1><p>{inviteError || "This invitation link is not valid."}</p></>}<small className="login-foot">Only the invited email address can activate this invitation.</small></section></main>;
 
   if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
 
