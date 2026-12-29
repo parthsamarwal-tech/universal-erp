@@ -171,18 +171,6 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  async function bootstrapSuperAdmin(event: React.FormEvent) {
-    event.preventDefault(); if (!user) return; setBusy(true); setNotice("");
-    try {
-      const token = await user.getIdToken();
-      const response = await fetch(`${API}/api/admin/bootstrap`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "X-Bootstrap-Key": bootstrapKey } });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || `Bootstrap failed (${response.status})`);
-      setBootstrapKey(""); setNotice("Super Admin initialized. Refreshing access…");
-      await loadSession(user);
-    } catch (error) { setNotice(error instanceof Error ? error.message : "Super Admin bootstrap failed"); }
-    finally { setBusy(false); }
-  }
 
   async function connectGmail() {
     if (!user) return;
