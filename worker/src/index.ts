@@ -283,6 +283,11 @@ export default {
       }
     }
 
+    const auditMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/audit-logs$/i);
+    if (auditMatch && request.method === "GET") {
+      const rows = await env.DB.prepare("SELECT l.id, l.action, l.entity_type AS entityType, l.entity_id AS entityId, l.details, l.created_at AS createdAt, a.email AS actorEmail FROM audit_logs l LEFT JOIN user_accounts a ON a.uid = l.actor_uid WHERE l.tenant_id = ? ORDER BY l.created_at DESC LIMIT 100").bind(auditMatch[1]).all();
+      return json({ logs: rows.results ?? [] }, 200, cors);
+    }
     const globalOnlyRoute = url.pathname === "/api/admin/tenants" ||
       url.pathname === "/api/admin/integrations/gmail/connect" ||
       /^\/api\/admin\/tenants\/[a-f0-9-]+$/i.test(url.pathname);
@@ -367,6 +372,7 @@ export default {
         delivery = "failed";
         console.error("Gmail invitation delivery failed:", error instanceof Error ? error.message : "GMAIL_UNKNOWN_ERROR");
       }
+      await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), memberMatch[1], auth.claims.sub, existingInvitation ? "invitation.resent" : "invitation.created", "invitation", invitationId, JSON.stringify({ email, role: body.role, delivery })).run();
       return json({ invited: true, resent: Boolean(existingInvitation), requiresSignIn, matchingAccountCount: accountMatches.length, invitationId, email, role: body.role, delivery }, existingInvitation ? 200 : 201, cors);
     }
     const resendMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/invitations\/([A-Za-z0-9-]+)\/resend$/i);
@@ -396,6 +402,7 @@ export default {
       if (!target) return json({ error: "User membership not found" }, 404, cors);
       if (target.role === "owner" && ((body.role !== undefined && body.role !== "owner") || body.status === "disabled")) return json({ error: "Transfer ownership before changing or disabling the owner" }, 409, cors);
       await env.DB.prepare("UPDATE tenant_members SET role = COALESCE(?, role), status = COALESCE(?, status) WHERE tenant_id = ? AND uid = ?").bind(body.role ?? null, body.status ?? null, memberRoleMatch[1], memberRoleMatch[2]).run();
+      await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), memberRoleMatch[1], auth.claims.sub, "membership.updated", "user", memberRoleMatch[2], JSON.stringify(body)).run();
       return json({ updated: true, uid: memberRoleMatch[2] }, 200, cors);
     }
 
@@ -432,6 +439,7 @@ export default {
         await env.DB.prepare("INSERT INTO branches (id, tenant_id, name, code, address) VALUES (?, ?, ?, ?, ?)")
           .bind(id, tenantId, name, code, body.address?.trim() || null).run();
       } catch { return json({ error: "Branch code already exists for this company" }, 409, cors); }
+      await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "branch.created", "branch", id, JSON.stringify({ name, code })).run();
       return json({ branch: { id, tenantId, name, code, address: body.address?.trim() || null, status: "active" } }, 201, cors);
     }
 
