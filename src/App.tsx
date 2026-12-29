@@ -46,6 +46,7 @@ export default function App() {
   const [inviteComplete, setInviteComplete] = useState(false);
   const [inviteMessage, setInviteMessage] = useState("");
   const [inviteMode, setInviteMode] = useState<"create" | "signin">("create");
+  // Re-fetch tenant memberships immediately after an invitation is activated.
   const [authRefresh, setAuthRefresh] = useState(0);
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
