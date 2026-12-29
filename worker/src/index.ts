@@ -224,7 +224,7 @@ export default {
       if (!acceptedAuth.claims.email || acceptedAuth.claims.email.toLowerCase() !== invitation.email.toLowerCase()) return json({ error: "Sign in using the email address that received this invitation." }, 403, cors);
       const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ? AND status = 'active'").bind(invitation.tenant_id).first<{ id: string }>();
       if (!tenant) return json({ error: "This company workspace is not active. Contact the Super Admin." }, 409, cors);
-      // Idempotent acceptance: a verified invitee can safely retry if the invitation
+      // Idempotent acceptance: an authenticated invitee with the exact invited email can safely retry if the invitation
       // was already marked accepted but the workspace membership needs repair.
       await env.DB.batch([
         env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(invitation.tenant_id, acceptedAuth.claims.sub, invitation.role),
