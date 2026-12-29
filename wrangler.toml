@@ -4,13 +4,12 @@ compatibility_date = "2026-12-29"
 
 [vars]
 ALLOWED_ORIGIN = "http://localhost:5173"
-# Set this to the Firebase project's Project ID before deployment.
 FIREBASE_PROJECT_ID = "universal-erp-af04d"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "universal-erp-core"
-database_id = "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID"
+database_name = "universal-erp-db"
+database_id = "56b06bea-e8fc-49c4-80fc-74ced4ae8e62"
 migrations_dir = "migrations"
 
 # Configure the following as Worker secrets, never in this file:
