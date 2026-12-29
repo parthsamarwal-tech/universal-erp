@@ -142,12 +142,16 @@ export default {
     const origin = request.headers.get("Origin");
     // Keep the production Pages origin explicitly allowlisted; normalize dashboard values
     // so an accidental trailing slash does not silently disable CORS.
+    const normalizeOrigin = (value: string) => {
+      const trimmed = value.trim();
+      return trimmed.endsWith("/") ? trimmed.slice(0, -1) : trimmed;
+    };
     const allowedOrigins = new Set(
       [env.ALLOWED_ORIGIN, "https://universal-erp-frontend.pages.dev"]
         .filter((value): value is string => Boolean(value))
-        .map((value) => value.trim().replace(/\\/$/, ""))
+        .map(normalizeOrigin)
     );
-    const normalizedOrigin = origin?.replace(/\\/$/, "");
+    const normalizedOrigin = origin ? normalizeOrigin(origin) : undefined;
     const originAllowed = !origin || (normalizedOrigin !== undefined && allowedOrigins.has(normalizedOrigin));
     const cors: HeadersInit = {
       ...(origin && originAllowed ? { "access-control-allow-origin": origin } : {}),
