@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from "firebase/auth";
+import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, type User } from "firebase/auth";
 import { auth } from "./firebase";
 import UserManagement from "./UserManagement";
 
@@ -38,8 +38,38 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [bootstrapKey, setBootstrapKey] = useState("");
   const [gmailBusy, setGmailBusy] = useState(false);
+  const inviteId = new URLSearchParams(window.location.search).get("invite");
+  const [inviteInfo, setInviteInfo] = useState<{ id: string; email: string; role: string; company: string } | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(Boolean(inviteId));
+  const [invitePassword, setInvitePassword] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviteComplete, setInviteComplete] = useState(false);
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
+
+  useEffect(() => {
+    if (!inviteId) return;
+    fetch(`${API}/api/invitations/${encodeURIComponent(inviteId)}`)
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error || "Invitation could not be loaded."); setInviteInfo(data.invitation); })
+      .catch(error => setInviteError(error instanceof Error ? error.message : "Invitation could not be loaded."))
+      .finally(() => setInviteLoading(false));
+  }, [inviteId]);
+
+  async function acceptInvitation(event: React.FormEvent) {
+    event.preventDefault(); if (!inviteInfo) return; setBusy(true); setInviteError("");
+    try {
+      let signedIn: User;
+      try { signedIn = (await createUserWithEmailAndPassword(auth, inviteInfo.email, invitePassword)).user; }
+      catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === "auth/email-already-in-use") throw new Error("This email already has an account. Sign in with that account, then reopen this invitation link.");
+        throw error;
+      }
+      await api(signedIn, "/api/session");
+      setInvitePassword(""); setInviteComplete(true);
+    } catch (error) { setInviteError(error instanceof Error ? error.message : "Invitation acceptance failed."); }
+    finally { setBusy(false); }
+  }
 
   const loadTenants = useCallback(async (current: User) => {
     const result = await api<{ tenants: Tenant[] }>(current, "/api/admin/tenants");
@@ -129,6 +159,8 @@ export default function App() {
     } catch (error) { setNotice(error instanceof Error ? error.message : "Status update failed"); }
     finally { setBusy(false); }
   }
+
+  if (inviteId) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Secure invitation</small></div></div>{inviteLoading ? <><h1>Loading invitation…</h1><p>Please wait while we verify your invitation.</p></> : inviteComplete ? <><span className="eyebrow">INVITATION ACCEPTED</span><h1>Welcome to {inviteInfo?.company}</h1><p>Your account is created and your company access has been activated as <b>{inviteInfo?.role}</b>.</p><button className="primary full" onClick={() => { window.history.replaceState({}, "", "/"); setInviteComplete(false); }}>Continue to sign in</button></> : inviteInfo ? <><span className="eyebrow">YOU’RE INVITED</span><h1>Join {inviteInfo.company}</h1><p>You have been invited as <b>{inviteInfo.role}</b>. Create your account using <b>{inviteInfo.email}</b>.</p><form onSubmit={acceptInvitation}><label>Email address<input type="email" value={inviteInfo.email} readOnly/></label><label>Create password<input type="password" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} required minLength={6} autoComplete="new-password" placeholder="At least 6 characters"/></label>{inviteError && <div className="error">{inviteError}</div>}<button className="primary full" disabled={busy}>{busy ? "Activating access…" : "Accept invitation & create account"}</button></form></> : <><h1>Invitation unavailable</h1><p>{inviteError || "This invitation link is not valid."}</p></>}<small className="login-foot">Only the invited email address can activate this invitation.</small></section></main>;
 
   if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
 
