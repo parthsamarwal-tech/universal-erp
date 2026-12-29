@@ -11,6 +11,9 @@ interface FirebaseClaims {
 }
 interface Account { uid: string; email: string | null; global_role: string; status: string; }
 interface Tenant { id: string; name: string; slug: string; status: string; created_at: string; }
+const TENANT_ROLES = ["owner", "admin", "manager", "staff", "viewer"] as const;
+type TenantRole = typeof TENANT_ROLES[number];
+function validRole(value: unknown): value is TenantRole { return typeof value === "string" && (TENANT_ROLES as readonly string[]).includes(value); }
 const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 let cachedKeys: JsonWebKey[] | null = null;
 let keysFetchedAt = 0;
@@ -62,6 +65,16 @@ async function authenticate(request: Request, env: Env): Promise<{ claims: Fireb
     const account = await env.DB.prepare("SELECT uid, email, global_role, status FROM user_accounts WHERE uid = ?")
       .bind(claims.sub).first<Account>();
     if (!account || account.status !== "active") return json({ error: "Account disabled" }, 403);
+    if (claims.email) {
+      const invitations = await env.DB.prepare("SELECT id, tenant_id, role FROM tenant_invitations WHERE lower(email) = lower(?) AND status = 'pending'")
+        .bind(claims.email).all<{ id: string; tenant_id: string; role: TenantRole }>();
+      for (const invitation of invitations.results ?? []) {
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(invitation.tenant_id, claims.sub, invitation.role),
+          env.DB.prepare("UPDATE tenant_invitations SET status = 'accepted' WHERE id = ?").bind(invitation.id)
+        ]);
+      }
+    }
     return { claims, account };
   } catch {
     return json({ error: "Invalid or expired Firebase ID token" }, 401);
@@ -77,7 +90,7 @@ export default {
     if (origin && origin !== allowed) return json({ error: "Origin not allowed" }, 403);
     const cors: HeadersInit = {
       ...(origin ? { "access-control-allow-origin": origin } : {}),
-      "access-control-allow-methods": "GET,POST,OPTIONS",
+      "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
       "access-control-allow-headers": "Content-Type,Authorization,X-Bootstrap-Key",
       "vary": "Origin"
     };
@@ -132,6 +145,43 @@ export default {
         return json({ error: "Company could not be created; check that the slug is unique" }, 409, cors);
       }
       return json({ tenant: { id, name, slug, status: "active" } }, 201, cors);
+    }
+
+    const memberMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users$/i);
+    if (memberMatch && request.method === "GET") {
+      const rows = await env.DB.prepare("SELECT m.uid, a.email, m.role, m.status, m.created_at AS createdAt FROM tenant_members m JOIN user_accounts a ON a.uid = m.uid WHERE m.tenant_id = ? ORDER BY m.created_at").bind(memberMatch[1]).all();
+      const invitations = await env.DB.prepare("SELECT id, email, role, status, created_at AS createdAt FROM tenant_invitations WHERE tenant_id = ? ORDER BY created_at DESC").bind(memberMatch[1]).all();
+      return json({ users: rows.results ?? [], invitations: invitations.results ?? [] }, 200, cors);
+    }
+    if (memberMatch && request.method === "POST") {
+      let body: { email?: string; role?: string };
+      try { body = await request.json() as { email?: string; role?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+      const email = body.email?.trim().toLowerCase() ?? "";
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !validRole(body.role)) return json({ error: "Provide a valid email and tenant role" }, 400, cors);
+      const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ?").bind(memberMatch[1]).first<{ id: string }>();
+      if (!tenant) return json({ error: "Company not found" }, 404, cors);
+      const existing = await env.DB.prepare("SELECT uid FROM user_accounts WHERE lower(email) = lower(?)").bind(email).first<{ uid: string }>();
+      if (existing) {
+        await env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(memberMatch[1], existing.uid, body.role).run();
+        return json({ assigned: true, email, role: body.role }, 200, cors);
+      }
+      const invitationId = crypto.randomUUID();
+      try { await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)").bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run(); }
+      catch { return json({ error: "An invitation for this email already exists" }, 409, cors); }
+      return json({ invited: true, invitationId, email, role: body.role, delivery: "pending-email-provider-configuration" }, 201, cors);
+    }
+    const memberRoleMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)$/i);
+    if (memberRoleMatch && request.method === "PATCH") {
+      let body: { role?: string; status?: string };
+      try { body = await request.json() as { role?: string; status?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+      if (body.role !== undefined && !validRole(body.role)) return json({ error: "Invalid tenant role" }, 400, cors);
+      if (body.status !== undefined && body.status !== "active" && body.status !== "disabled") return json({ error: "Status must be active or disabled" }, 400, cors);
+      if (body.role === undefined && body.status === undefined) return json({ error: "No changes supplied" }, 400, cors);
+      const target = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ?").bind(memberRoleMatch[1], memberRoleMatch[2]).first<{ role: string }>();
+      if (!target) return json({ error: "User membership not found" }, 404, cors);
+      if (target.role === "owner" && ((body.role !== undefined && body.role !== "owner") || body.status === "disabled")) return json({ error: "Transfer ownership before changing or disabling the owner" }, 409, cors);
+      await env.DB.prepare("UPDATE tenant_members SET role = COALESCE(?, role), status = COALESCE(?, status) WHERE tenant_id = ? AND uid = ?").bind(body.role ?? null, body.status ?? null, memberRoleMatch[1], memberRoleMatch[2]).run();
+      return json({ updated: true, uid: memberRoleMatch[2] }, 200, cors);
     }
 
     const branchMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/branches$/i);
