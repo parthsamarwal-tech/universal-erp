@@ -97,9 +97,14 @@ export default {
       if (request.headers.get("X-Bootstrap-Key") !== env.SUPER_ADMIN_BOOTSTRAP_KEY) return json({ error: "Invalid bootstrap key" }, 403, cors);
       const auth = await authenticate(request, env);
       if (isResponse(auth)) return json(await auth.json(), auth.status, cors);
-      const existing = await env.DB.prepare("SELECT COUNT(*) AS count FROM user_accounts WHERE global_role = 'super_admin'").first<{ count: number }>();
-      if ((existing?.count ?? 0) > 0) return json({ error: "Super Admin already initialized" }, 409, cors);
-      await env.DB.prepare("UPDATE user_accounts SET global_role = 'super_admin' WHERE uid = ?").bind(auth.claims.sub).run();
+      try {
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO super_admin_lock (id, uid) VALUES ('primary', ?)").bind(auth.claims.sub),
+          env.DB.prepare("UPDATE user_accounts SET global_role = 'super_admin' WHERE uid = ?").bind(auth.claims.sub)
+        ]);
+      } catch {
+        return json({ error: "Super Admin has already been initialized" }, 409, cors);
+      }
       return json({ initialized: true, uid: auth.claims.sub, globalRole: "super_admin" }, 201, cors);
     }
 
