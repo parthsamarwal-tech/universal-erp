@@ -1,38 +1,58 @@
-# Universal ERP — Firebase + Cloudflare foundation
+# Universal ERP — Firebase + Cloudflare
 
-This is a **separate starter project**. It does not modify the existing `smart-school-erp` repository.
+A separate multi-tenant ERP foundation. It does not modify the existing Smart School ERP repository.
 
 ## Stack
-- React + TypeScript + Vite
-- Firebase Authentication and Cloud Firestore
-- Cloudflare Workers for the API edge
-- Cloudflare Pages can host the Vite frontend; R2 can be added for file storage
+- React 19 + TypeScript + Vite frontend
+- Firebase Authentication for identity
+- Cloudflare Workers API with Firebase ID-token verification
+- Cloudflare D1 for platform users, tenants, branches and invitations
+- Firestore rules retained as a separate starter policy; the current admin APIs use D1
 
-## Local setup
-1. Create a new Firebase project in the Firebase Console.
-2. Enable the sign-in providers you intend to use (start with Email/Password).
-3. Create a Firestore database and deploy `firestore.rules`.
-4. Copy `.env.example` to `.env.local` and fill in the Firebase Web App config.
+## Local frontend
+1. Create a Firebase project and enable Email/Password sign-in.
+2. Register a Firebase Web App and copy its public configuration.
+3. Copy `.env.example` to `.env.local` and fill the `VITE_FIREBASE_*` values.
+4. Set `VITE_API_BASE_URL=http://localhost:8787`.
 5. Run `npm install`, then `npm run dev`.
-6. In another terminal run `npx wrangler dev` from the project root.
 
-## Cloudflare deployment
-- Create a Cloudflare account and authenticate Wrangler: `npx wrangler login`.
-- Deploy the Worker: `npm run deploy:worker`.
-- Deploy the Vite `dist/` directory to Cloudflare Pages (build command `npm run build`, output directory `dist`).
-- Set `VITE_API_BASE_URL` in the Pages build environment to the deployed Worker URL.
-- Set `ALLOWED_ORIGIN` to the exact production Pages/custom-domain origin using Wrangler vars.
+## Cloudflare D1 and Worker setup
+1. Install Wrangler and authenticate: `npx wrangler login`.
+2. Create a D1 database: `npx wrangler d1 create universal-erp-core`.
+3. Copy the returned database ID into `wrangler.toml`, replacing the placeholder.
+4. Set `FIREBASE_PROJECT_ID` in `wrangler.toml` to the exact Firebase Project ID.
+5. Apply migrations locally: `npx wrangler d1 migrations apply universal-erp-core --local`.
+6. Apply migrations remotely: `npx wrangler d1 migrations apply universal-erp-core --remote`.
+7. Set a long random bootstrap secret: `npx wrangler secret put SUPER_ADMIN_BOOTSTRAP_KEY`.
+8. Set `ALLOWED_ORIGIN` to the exact frontend origin (no wildcard).
+9. Deploy the Worker: `npm run deploy:worker`.
+10. Set the deployed Worker URL as `VITE_API_BASE_URL` in the frontend build environment.
 
-## Security and architecture notes
-- Firebase web config values are public client configuration, not server credentials.
-- Never expose Firebase service-account JSON or privileged secrets in `VITE_*` variables.
-- The Firestore rules are a starting point, not a complete production policy. Tenant member documents must be created only by trusted server-side provisioning.
-- Before production, implement Firebase ID-token verification in the Worker, role/permission checks, tenant-scoped data validation, audit logs, rate limiting, backups, and automated security tests.
-- Industry modules are a roadmap, not implemented workflows yet.
+## First Super Admin
+1. Create the intended platform owner account in Firebase Authentication.
+2. Sign in to the frontend once, so the Firebase user token is available.
+3. Send a one-time authenticated `POST /api/admin/bootstrap` request with the header `X-Bootstrap-Key: <configured-secret>`. The endpoint accepts the first request only. Do not share the bootstrap secret in chat, source control or browser code.
+4. Remove/rotate the bootstrap secret after initialization.
 
-## Planned platform layers
-1. Identity: Firebase Auth, MFA, account recovery, role and permission registry.
-2. Tenant core: companies, branches, memberships, subscriptions, fiscal years.
-3. Shared ERP: CRM, HR, finance, procurement, inventory, assets, projects, documents, workflows, analytics.
-4. Industry packages: education, healthcare, manufacturing, retail, trading, construction, hospitality and more.
-5. Edge services: Cloudflare Workers, Pages, R2, CDN, WAF and scheduled jobs.
+The frontend currently contains a sign-in screen, company/branch management and tenant user management. The bootstrap request is an operator setup step; it is not exposed as a public UI button.
+
+## User invitations and roles
+- Existing Firebase users can be assigned directly to a company.
+- New email addresses create a pending invitation record. Email delivery is **not configured yet**; an email provider and secure delivery workflow are still required.
+- A pending invitation is accepted when the matching email signs in to the API.
+- Tenant roles: owner, admin, manager, staff and viewer. The owner cannot be disabled or demoted through the current endpoint; transfer-of-ownership workflow remains to be built.
+
+## Build and deployment status
+- GitHub Actions runs the frontend TypeScript/Vite build on pushes and pull requests.
+- Configure Firebase and Cloudflare account resources before deployment. No production deployment or live database is included by merely pushing this repository.
+
+## Security limitations before production
+- Add verified email/MFA policy, rate limiting and abuse protection.
+- Implement invitation expiry, revocation and secure email delivery.
+- Add explicit owner transfer and granular module permissions.
+- Ensure tenant suspension blocks all tenant API access, not just UI visibility.
+- Add audit events, backups, restore drills and cross-tenant isolation tests.
+- Review Firestore rules against the final data model. The current D1-backed admin API does not make Firestore rules production-ready.
+
+## Roadmap
+Shared ERP packages: CRM, HR, finance, procurement, inventory, assets, projects, documents, approvals, automation and analytics. Industry packages are planned and are not yet implemented workflows.
