@@ -241,7 +241,7 @@ export default {
       return json({ tenants: result.results ?? [] }, 200, cors);
     }
 
-    const scopedTenantMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)(?:\\/|$)/i);
+    const scopedTenantMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)(?:\/|$)/i);
     if (scopedTenantMatch && !isSuperAdmin) {
       const membership = await env.DB.prepare(`SELECT m.role FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
         WHERE m.tenant_id = ? AND m.uid = ? AND m.status = 'active' AND t.status = 'active'`)
@@ -253,7 +253,7 @@ export default {
 
     const globalOnlyRoute = url.pathname === "/api/admin/tenants" ||
       url.pathname === "/api/admin/integrations/gmail/connect" ||
-      /^\\/api\\/admin\\/tenants\\/[a-f0-9-]+$/i.test(url.pathname);
+      /^\/api\/admin\/tenants\/[a-f0-9-]+$/i.test(url.pathname);
     if (globalOnlyRoute && !isSuperAdmin) return json({ error: "Super Admin permission required" }, 403, cors);
 
     if (url.pathname === "/api/admin/integrations/gmail/connect" && request.method === "POST") {
