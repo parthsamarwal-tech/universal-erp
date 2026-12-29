@@ -234,9 +234,14 @@ export default {
     const isSuperAdmin = auth.account.global_role === "super_admin";
 
     if (url.pathname === "/api/my/tenants" && request.method === "GET") {
-      // Repair a missing membership row only from an invitation already accepted
-      // by this exact Firebase email. Never reactivate an existing inactive membership.
-      if (auth.claims.email) {
+      // A verified Firebase identity matching an invitation email may activate its
+      // pending invitation on first workspace load. Then repair any missing membership.
+      // Existing inactive memberships are deliberately never reactivated here.
+      if (auth.claims.email && auth.claims.email_verified === true) {
+        await env.DB.prepare(`UPDATE tenant_invitations SET status = 'accepted'
+          WHERE lower(email) = lower(?) AND status = 'pending'
+          AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`)
+          .bind(auth.claims.email).run();
         await env.DB.prepare(`INSERT INTO tenant_members (tenant_id, uid, role)
           SELECT i.tenant_id, ?, i.role FROM tenant_invitations i
           JOIN tenants t ON t.id = i.tenant_id
