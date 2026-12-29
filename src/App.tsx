@@ -37,6 +37,7 @@ export default function App() {
   const [branchAddress, setBranchAddress] = useState("");
   const [notice, setNotice] = useState("");
   const [bootstrapKey, setBootstrapKey] = useState("");
+  const [gmailBusy, setGmailBusy] = useState(false);
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
 
@@ -89,6 +90,18 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function connectGmail() {
+    if (!user) return;
+    setGmailBusy(true); setNotice("");
+    try {
+      const result = await api<{ authorizationUrl: string }>(user, "/api/admin/integrations/gmail/connect", { method: "POST" });
+      window.location.assign(result.authorizationUrl);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not start Gmail connection");
+      setGmailBusy(false);
+    }
+  }
+
   async function createCompany(event: React.FormEvent) {
     event.preventDefault(); if (!user) return; setBusy(true); setNotice("");
     try {
@@ -120,7 +133,7 @@ export default function App() {
   if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
 
   return <div className="shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><div className="nav-label">ADMINISTRATION</div><div className="nav active">▦　Overview</div><a className="nav" href="#companies">▣　Companies</a><a className="nav" href="#branches">⌘　Branches</a><a className="nav" href="#user-management">♙　Users & access</a><a className="nav" href="#settings">⚙　Settings</a><div className="sidebar-foot">Multi-tenant control centre</div></aside>
-    <main className="main"><header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>Super Admin Console</h1><p>Manage companies and their operating branches.</p></div><div className="account"><span>{user.email}</span><button onClick={() => signOut(auth)}>Sign out</button></div></header>
+    <main className="main"><header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>Super Admin Console</h1><p>Manage companies and their operating branches.</p></div><div className="account"><span>{user.email}</span>{role === "super_admin" && <button onClick={() => void connectGmail()} disabled={gmailBusy}>{gmailBusy ? "Connecting…" : "Connect Gmail"}</button>}<button onClick={() => signOut(auth)}>Sign out</button></div></header>
       <section className="hero admin-hero"><div><span className="pill">GLOBAL ADMINISTRATION</span><h2>One control centre.<br/>Every business.</h2><p>Provision companies, manage branch structures and monitor tenant access.</p></div><div className="hero-art"><div className="orbit o1"/><div className="orbit o2"/><div className="core">U</div></div></section>
       <div className="section-head"><div><h2>Platform status</h2><p>Live connection and current access level.</p></div><span className="status">{apiStatus}</span></div>
       {notice && <div className="notice">{notice}</div>}
