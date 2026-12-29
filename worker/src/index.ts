@@ -332,11 +332,18 @@ export default {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !validRole(body.role)) return json({ error: "Provide a valid email and tenant role" }, 400, cors);
       const tenant = await env.DB.prepare("SELECT id, name FROM tenants WHERE id = ?").bind(memberMatch[1]).first<{ id: string; name: string }>();
       if (!tenant) return json({ error: "Company not found" }, 404, cors);
-      const existing = await env.DB.prepare("SELECT uid FROM user_accounts WHERE lower(email) = lower(?)").bind(email).first<{ uid: string }>();
-      if (existing) {
-        await env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(memberMatch[1], existing.uid, body.role).run();
+      // Never attach a company role to an arbitrary Firebase UID when duplicate
+      // Firebase accounts share the same email. Only auto-assign when identity is unique;
+      // otherwise require the invitee to sign in through the emailed invitation so the
+      // authenticated UID is the one that receives membership.
+      const matchingAccounts = await env.DB.prepare("SELECT uid FROM user_accounts WHERE lower(email) = lower(?) ORDER BY created_at DESC LIMIT 2")
+        .bind(email).all<{ uid: string }>();
+      const accountMatches = matchingAccounts.results ?? [];
+      if (accountMatches.length === 1) {
+        await env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(memberMatch[1], accountMatches[0].uid, body.role).run();
         return json({ assigned: true, email, role: body.role }, 200, cors);
       }
+      const requiresSignIn = accountMatches.length > 1;
       const existingInvitation = await env.DB.prepare("SELECT id, status FROM tenant_invitations WHERE tenant_id = ? AND lower(email) = lower(?) ORDER BY created_at DESC LIMIT 1")
         .bind(memberMatch[1], email).first<{ id: string; status: string }>();
       let invitationId = existingInvitation?.id || crypto.randomUUID();
@@ -360,7 +367,7 @@ export default {
         delivery = "failed";
         console.error("Gmail invitation delivery failed:", error instanceof Error ? error.message : "GMAIL_UNKNOWN_ERROR");
       }
-      return json({ invited: true, resent: Boolean(existingInvitation), invitationId, email, role: body.role, delivery }, existingInvitation ? 200 : 201, cors);
+      return json({ invited: true, resent: Boolean(existingInvitation), requiresSignIn, matchingAccountCount: accountMatches.length, invitationId, email, role: body.role, delivery }, existingInvitation ? 200 : 201, cors);
     }
     const resendMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/invitations\/([A-Za-z0-9-]+)\/resend$/i);
     if (resendMatch && request.method === "POST") {
