@@ -37,7 +37,6 @@ export default function App() {
   const [branchCode, setBranchCode] = useState("");
   const [branchAddress, setBranchAddress] = useState("");
   const [notice, setNotice] = useState("");
-  const [bootstrapKey, setBootstrapKey] = useState("");
   const [gmailBusy, setGmailBusy] = useState(false);
   const inviteId = new URLSearchParams(window.location.search).get("invite");
   const [inviteInfo, setInviteInfo] = useState<{ id: string; email: string; role: string; company: string } | null>(null);
