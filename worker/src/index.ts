@@ -119,11 +119,10 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
   const response = await fetch("https://oauth2.googleapis.com/token", { method:"POST", headers:{"content-type":"application/x-www-form-urlencoded"}, body:new URLSearchParams({client_id:env.GMAIL_CLIENT_ID,client_secret:env.GMAIL_CLIENT_SECRET,refresh_token:refreshToken,grant_type:"refresh_token"}) });
   const tokens = await response.json() as {access_token?:string;error?:string};
   if (!response.ok || !tokens.access_token) throw new Error(`GMAIL_TOKEN_REFRESH_${tokens.error || response.status}`);
-  const profileResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", {headers:{authorization:`Bearer ${tokens.access_token}`}});
-  const profile = await profileResponse.json() as {emailAddress?:string;error?:{status?:string;message?:string}};
-  if (!profileResponse.ok || !profile.emailAddress) throw new Error(`GMAIL_PROFILE_${profile.error?.status || profileResponse.status}`);
+  // gmail.send scope is sufficient to send mail. Avoid users.getProfile,
+  // which requires additional Gmail metadata/read scopes.
   const message = [
-    `From: Universal ERP <${profile.emailAddress}>`, `To: ${recipient}`,
+    `To: ${recipient}`,
     `Subject: Invitation to join ${company} on Universal ERP`,
     "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "",
     "Hello,", "", `You have been invited to join ${company} on Universal ERP as ${role}.`,
