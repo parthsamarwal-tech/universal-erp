@@ -111,7 +111,7 @@ function base64Url(value: string): string {
   let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-async function sendGmailInvitation(env: Env, recipient: string, role: string, company: string): Promise<boolean> {
+async function sendGmailInvitation(env: Env, recipient: string, role: string, company: string, invitationId: string): Promise<boolean> {
   if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET || !env.GMAIL_TOKEN_ENCRYPTION_KEY) return false;
   const stored = await env.DB.prepare("SELECT encrypted_value, iv FROM integration_secrets WHERE provider = 'gmail' AND secret_name = 'refresh_token'").first<{encrypted_value:string;iv:string}>();
   if (!stored) return false;
@@ -126,7 +126,7 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
     `Subject: Invitation to join ${company} on Universal ERP`,
     "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "",
     "Hello,", "", `You have been invited to join ${company} on Universal ERP as ${role}.`,
-    "", "Sign in to Universal ERP using this invited email address:", "https://universal-erp-frontend.pages.dev/",
+    "", "Sign in to Universal ERP using this invited email address:", `https://universal-erp-frontend.pages.dev/?invite=${encodeURIComponent(invitationId)}`,
     "", "Your company access will activate after you sign in.", "", "Regards,", "Universal ERP"
   ].join("\r\n");
   const raw = base64Url(message);
@@ -191,6 +191,14 @@ export default {
       return new Response("Gmail authorization connected successfully to Universal ERP. You can close this tab.", { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
 
+
+    const publicInvitationMatch = url.pathname.match(/^\/api\/invitations\/([A-Za-z0-9-]+)$/i);
+    if (publicInvitationMatch && request.method === "GET") {
+      const invitation = await env.DB.prepare("SELECT i.id, i.email, i.role, i.status, t.name AS company FROM tenant_invitations i JOIN tenants t ON t.id = i.tenant_id WHERE i.id = ?")
+        .bind(publicInvitationMatch[1]).first<{ id: string; email: string; role: string; status: string; company: string }>();
+      if (!invitation || invitation.status !== "pending") return json({ error: "This invitation is invalid, expired, or already accepted." }, 404, cors);
+      return json({ invitation: { id: invitation.id, email: invitation.email, role: invitation.role, company: invitation.company } }, 200, cors);
+    }
 
     if (url.pathname === "/api/session" && request.method === "GET") {
       const auth = await authenticate(request, env);
@@ -273,7 +281,7 @@ export default {
       try { await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)").bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run(); }
       catch { return json({ error: "An invitation for this email already exists" }, 409, cors); }
       let delivery = "pending-gmail-connection";
-      try { if (await sendGmailInvitation(env, email, body.role, tenant.name)) delivery = "sent"; }
+      try { if (await sendGmailInvitation(env, email, body.role, tenant.name, invitationId)) delivery = "sent"; }
       catch { delivery = "failed"; }
       return json({ invited: true, invitationId, email, role: body.role, delivery }, 201, cors);
     }
@@ -284,7 +292,7 @@ export default {
       if (!invitation) return json({ error: "Invitation not found" }, 404, cors);
       if (invitation.status !== "pending") return json({ error: "Only pending invitations can be resent" }, 409, cors);
       try {
-        const sent = await sendGmailInvitation(env, invitation.email, invitation.role, invitation.company);
+        const sent = await sendGmailInvitation(env, invitation.email, invitation.role, invitation.company, invitation.id);
         return json({ resent: true, email: invitation.email, delivery: sent ? "sent" : "pending-gmail-connection" }, 200, cors);
       } catch (error) {
         const code = error instanceof Error ? error.message : "GMAIL_UNKNOWN_ERROR";
