@@ -100,6 +100,42 @@ async function encryptRefreshToken(token: string, secret: string): Promise<{ iv:
   return { iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(encrypted)) };
 }
 
+async function decryptRefreshToken(ciphertext: string, iv: string, secret: string): Promise<string> {
+  const decode = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  const key = await gmailEncryptionKey(secret);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode(iv) }, key, decode(ciphertext));
+  return new TextDecoder().decode(plain);
+}
+function base64Url(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function sendGmailInvitation(env: Env, recipient: string, role: string, company: string): Promise<boolean> {
+  if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET || !env.GMAIL_TOKEN_ENCRYPTION_KEY) return false;
+  const stored = await env.DB.prepare("SELECT encrypted_value, iv FROM integration_secrets WHERE provider = 'gmail' AND secret_name = 'refresh_token'").first<{encrypted_value:string;iv:string}>();
+  if (!stored) return false;
+  const refreshToken = await decryptRefreshToken(stored.encrypted_value, stored.iv, env.GMAIL_TOKEN_ENCRYPTION_KEY);
+  const response = await fetch("https://oauth2.googleapis.com/token", { method:"POST", headers:{"content-type":"application/x-www-form-urlencoded"}, body:new URLSearchParams({client_id:env.GMAIL_CLIENT_ID,client_secret:env.GMAIL_CLIENT_SECRET,refresh_token:refreshToken,grant_type:"refresh_token"}) });
+  const tokens = await response.json() as {access_token?:string};
+  if (!response.ok || !tokens.access_token) throw new Error("Gmail token refresh failed");
+  const profileResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", {headers:{authorization:`Bearer ${tokens.access_token}`}});
+  const profile = await profileResponse.json() as {emailAddress?:string};
+  if (!profileResponse.ok || !profile.emailAddress) throw new Error("Gmail sender profile unavailable");
+  const message = [
+    `From: Universal ERP <${profile.emailAddress}>`, `To: ${recipient}`,
+    `Subject: Invitation to join ${company} on Universal ERP`,
+    "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "",
+    "Hello,", "", `You have been invited to join ${company} on Universal ERP as ${role}.`,
+    "", "Sign in to Universal ERP using this invited email address:", "https://universal-erp-frontend.pages.dev/",
+    "", "Your company access will activate after you sign in.", "", "Regards,", "Universal ERP"
+  ].join("\r\n");
+  const raw = base64Url(message);
+  const sent = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {method:"POST",headers:{authorization:`Bearer ${tokens.access_token}`,"content-type":"application/json"},body:JSON.stringify({raw})});
+  if (!sent.ok) throw new Error("Gmail API send failed");
+  return true;
+}
+
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -211,7 +247,7 @@ export default {
       try { body = await request.json() as { email?: string; role?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
       const email = body.email?.trim().toLowerCase() ?? "";
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !validRole(body.role)) return json({ error: "Provide a valid email and tenant role" }, 400, cors);
-      const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ?").bind(memberMatch[1]).first<{ id: string }>();
+      const tenant = await env.DB.prepare("SELECT id, name FROM tenants WHERE id = ?").bind(memberMatch[1]).first<{ id: string; name: string }>();
       if (!tenant) return json({ error: "Company not found" }, 404, cors);
       const existing = await env.DB.prepare("SELECT uid FROM user_accounts WHERE lower(email) = lower(?)").bind(email).first<{ uid: string }>();
       if (existing) {
@@ -221,7 +257,10 @@ export default {
       const invitationId = crypto.randomUUID();
       try { await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)").bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run(); }
       catch { return json({ error: "An invitation for this email already exists" }, 409, cors); }
-      return json({ invited: true, invitationId, email, role: body.role, delivery: "pending-email-provider-configuration" }, 201, cors);
+      let delivery = "pending-gmail-connection";
+      try { if (await sendGmailInvitation(env, email, body.role, tenant.name)) delivery = "sent"; }
+      catch { delivery = "failed"; }
+      return json({ invited: true, invitationId, email, role: body.role, delivery }, 201, cors);
     }
     const memberRoleMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)$/i);
     if (memberRoleMatch && request.method === "PATCH") {
