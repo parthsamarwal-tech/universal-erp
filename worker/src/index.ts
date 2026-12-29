@@ -220,13 +220,17 @@ export default {
       if (acceptedAuth.claims.email_verified !== true) return json({ error: "Verify your email address in Firebase before accepting this invitation." }, 403, cors);
       const invitation = await env.DB.prepare("SELECT id, tenant_id, email, role, status FROM tenant_invitations WHERE id = ?")
         .bind(acceptInvitationMatch[1]).first<{ id: string; tenant_id: string; email: string; role: TenantRole; status: string }>();
-      if (!invitation || invitation.status !== "pending") return json({ error: "This invitation is invalid or already accepted." }, 404, cors);
+      if (!invitation || !["pending", "accepted"].includes(invitation.status)) return json({ error: "This invitation is invalid or revoked." }, 404, cors);
       if (!acceptedAuth.claims.email || acceptedAuth.claims.email.toLowerCase() !== invitation.email.toLowerCase()) return json({ error: "Sign in using the email address that received this invitation." }, 403, cors);
+      const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ? AND status = 'active'").bind(invitation.tenant_id).first<{ id: string }>();
+      if (!tenant) return json({ error: "This company workspace is not active. Contact the Super Admin." }, 409, cors);
+      // Idempotent acceptance: a verified invitee can safely retry if the invitation
+      // was already marked accepted but the workspace membership needs repair.
       await env.DB.batch([
         env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(invitation.tenant_id, acceptedAuth.claims.sub, invitation.role),
         env.DB.prepare("UPDATE tenant_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending'").bind(invitation.id)
       ]);
-      return json({ accepted: true, companyRole: invitation.role }, 200, cors);
+      return json({ accepted: true, companyRole: invitation.role, companyId: invitation.tenant_id }, 200, cors);
     }
 
     const auth = await authenticate(request, env);
