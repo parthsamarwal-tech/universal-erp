@@ -5,7 +5,7 @@ compatibility_date = "2026-12-29"
 [vars]
 ALLOWED_ORIGIN = "http://localhost:5173"
 # Set this to the Firebase project's Project ID before deployment.
-FIREBASE_PROJECT_ID = "replace-with-firebase-project-id"
+FIREBASE_PROJECT_ID = "universal-erp-af04d"
 
 [[d1_databases]]
 binding = "DB"
