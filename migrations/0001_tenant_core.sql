@@ -45,3 +45,15 @@ CREATE TABLE IF NOT EXISTS super_admin_lock (
   uid TEXT NOT NULL REFERENCES user_accounts(uid),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+
+CREATE TABLE IF NOT EXISTS tenant_invitations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'manager', 'staff', 'viewer')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'revoked')),
+  invited_by TEXT NOT NULL REFERENCES user_accounts(uid),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (tenant_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_tenant_invitations_email ON tenant_invitations(email, status);
