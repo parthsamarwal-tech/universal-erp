@@ -2,6 +2,9 @@ export interface Env {
   ALLOWED_ORIGIN?: string;
   FIREBASE_PROJECT_ID?: string;
   SUPER_ADMIN_BOOTSTRAP_KEY?: string;
+  GMAIL_CLIENT_ID?: string;
+  GMAIL_CLIENT_SECRET?: string;
+  GMAIL_TOKEN_ENCRYPTION_KEY?: string;
   DB: D1Database;
 }
 
@@ -82,6 +85,21 @@ async function authenticate(request: Request, env: Env): Promise<{ claims: Fireb
 }
 function isResponse(value: unknown): value is Response { return value instanceof Response; }
 function validSlug(value: string): boolean { return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value.length <= 60; }
+function toBase64(bytes: Uint8Array): string {
+  let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+async function gmailEncryptionKey(secret: string): Promise<CryptoKey> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+  return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function encryptRefreshToken(token: string, secret: string): Promise<{ iv: string; ciphertext: string }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await gmailEncryptionKey(secret);
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(token));
+  return { iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(encrypted)) };
+}
+
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -97,6 +115,31 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") return json({ ok: true, service: "universal-erp-api" }, 200, cors);
+    const gmailCallbackUrl = "https://universal-erp-api.parthsamarwal.workers.dev/api/integrations/gmail/callback";
+    if (url.pathname === "/api/integrations/gmail/callback" && request.method === "GET") {
+      const code = url.searchParams.get("code");
+      const state = url.searchParams.get("state");
+      const oauthError = url.searchParams.get("error");
+      if (oauthError) return new Response("Gmail authorization was denied. You can close this tab.", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
+      if (!code || !state) return new Response("Missing OAuth code or state.", { status: 400 });
+      if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET || !env.GMAIL_TOKEN_ENCRYPTION_KEY) return new Response("Gmail OAuth server secrets are not configured.", { status: 503 });
+      const pending = await env.DB.prepare("SELECT state, created_at FROM gmail_oauth_states WHERE state = ?").bind(state).first<{state:string;created_at:string}>();
+      if (!pending) return new Response("Invalid or already-used OAuth state.", { status: 400 });
+      await env.DB.prepare("DELETE FROM gmail_oauth_states WHERE state = ?").bind(state).run();
+      const age = Date.now() - Date.parse(pending.created_at);
+      if (!Number.isFinite(age) || age > 10 * 60 * 1000 || age < 0) return new Response("OAuth state expired. Start Gmail connection again.", { status: 400 });
+      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ code, client_id: env.GMAIL_CLIENT_ID, client_secret: env.GMAIL_CLIENT_SECRET, redirect_uri: gmailCallbackUrl, grant_type: "authorization_code" })
+      });
+      const tokenData = await tokenResponse.json() as { refresh_token?: string; access_token?: string; error?: string };
+      if (!tokenResponse.ok || !tokenData.refresh_token) return new Response("Google did not return a refresh token. Reconnect and approve access again.", { status: 400 });
+      const encrypted = await encryptRefreshToken(tokenData.refresh_token, env.GMAIL_TOKEN_ENCRYPTION_KEY);
+      await env.DB.prepare("INSERT INTO integration_secrets (provider, secret_name, encrypted_value, iv) VALUES ('gmail', 'refresh_token', ?, ?) ON CONFLICT(provider, secret_name) DO UPDATE SET encrypted_value = excluded.encrypted_value, iv = excluded.iv, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+        .bind(encrypted.ciphertext, encrypted.iv).run();
+      return new Response("Gmail authorization connected successfully to Universal ERP. You can close this tab.", { headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
+
 
     if (url.pathname === "/api/session" && request.method === "GET") {
       const auth = await authenticate(request, env);
@@ -125,6 +168,16 @@ export default {
     if (isResponse(auth)) return json(await auth.json(), auth.status, cors);
     if (auth.account.global_role !== "super_admin") return json({ error: "Super Admin permission required" }, 403, cors);
 
+
+    if (url.pathname === "/api/admin/integrations/gmail/connect" && request.method === "POST") {
+      if (!env.GMAIL_CLIENT_ID) return json({ error: "GMAIL_CLIENT_ID Worker secret is not configured" }, 503, cors);
+      const state = toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+      await env.DB.prepare("INSERT INTO gmail_oauth_states (state) VALUES (?)").bind(state).run();
+      const redirectUri = "https://universal-erp-api.parthsamarwal.workers.dev/api/integrations/gmail/callback";
+      const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      authUrl.search = new URLSearchParams({ client_id: env.GMAIL_CLIENT_ID, redirect_uri: redirectUri, response_type: "code", scope: "https://www.googleapis.com/auth/gmail.send", access_type: "offline", prompt: "consent", state }).toString();
+      return json({ authorizationUrl: authUrl.toString(), redirectUri }, 200, cors);
+    }
     if (url.pathname === "/api/admin/tenants" && request.method === "GET") {
       const result = await env.DB.prepare("SELECT id, name, slug, status, created_at FROM tenants ORDER BY created_at DESC").all<Tenant>();
       return json({ tenants: result.results ?? [] }, 200, cors);
