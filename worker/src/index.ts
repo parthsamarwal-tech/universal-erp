@@ -68,16 +68,6 @@ async function authenticate(request: Request, env: Env): Promise<{ claims: Fireb
     const account = await env.DB.prepare("SELECT uid, email, global_role, status FROM user_accounts WHERE uid = ?")
       .bind(claims.sub).first<Account>();
     if (!account || account.status !== "active") return json({ error: "Account disabled" }, 403);
-    if (claims.email) {
-      const invitations = await env.DB.prepare("SELECT id, tenant_id, role FROM tenant_invitations WHERE lower(email) = lower(?) AND status = 'pending'")
-        .bind(claims.email).all<{ id: string; tenant_id: string; role: TenantRole }>();
-      for (const invitation of invitations.results ?? []) {
-        await env.DB.batch([
-          env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(invitation.tenant_id, claims.sub, invitation.role),
-          env.DB.prepare("UPDATE tenant_invitations SET status = 'accepted' WHERE id = ?").bind(invitation.id)
-        ]);
-      }
-    }
     return { claims, account };
   } catch {
     return json({ error: "Invalid or expired Firebase ID token" }, 401);
@@ -221,6 +211,22 @@ export default {
         return json({ error: "Super Admin has already been initialized" }, 409, cors);
       }
       return json({ initialized: true, uid: auth.claims.sub, globalRole: "super_admin" }, 201, cors);
+    }
+
+    const acceptInvitationMatch = url.pathname.match(/^\\/api\\/invitations\\/([A-Za-z0-9-]+)\\/accept$/i);
+    if (acceptInvitationMatch && request.method === "POST") {
+      const acceptedAuth = await authenticate(request, env);
+      if (isResponse(acceptedAuth)) return json(await acceptedAuth.json(), acceptedAuth.status, cors);
+      if (acceptedAuth.claims.email_verified !== true) return json({ error: "Verify your email address in Firebase before accepting this invitation." }, 403, cors);
+      const invitation = await env.DB.prepare("SELECT id, tenant_id, email, role, status FROM tenant_invitations WHERE id = ?")
+        .bind(acceptInvitationMatch[1]).first<{ id: string; tenant_id: string; email: string; role: TenantRole; status: string }>();
+      if (!invitation || invitation.status !== "pending") return json({ error: "This invitation is invalid or already accepted." }, 404, cors);
+      if (!acceptedAuth.claims.email || acceptedAuth.claims.email.toLowerCase() !== invitation.email.toLowerCase()) return json({ error: "Sign in using the email address that received this invitation." }, 403, cors);
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(invitation.tenant_id, acceptedAuth.claims.sub, invitation.role),
+        env.DB.prepare("UPDATE tenant_invitations SET status = 'accepted' WHERE id = ? AND status = 'pending'").bind(invitation.id)
+      ]);
+      return json({ accepted: true, companyRole: invitation.role }, 200, cors);
     }
 
     const auth = await authenticate(request, env);
