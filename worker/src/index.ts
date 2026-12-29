@@ -242,7 +242,8 @@ export default {
           env.DB.prepare(`INSERT INTO tenant_members (tenant_id, uid, role)
             SELECT i.tenant_id, ?, i.role FROM tenant_invitations i
             JOIN tenants t ON t.id = i.tenant_id
-            WHERE lower(i.email) = lower(?) AND i.status = 'pending' AND t.status = 'active'`
+            WHERE lower(i.email) = lower(?) AND i.status = 'pending' AND t.status = 'active'
+            ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'`
           ).bind(auth.claims.sub, auth.claims.email),
           env.DB.prepare(`UPDATE tenant_invitations SET status = 'accepted'
             WHERE lower(email) = lower(?) AND status = 'pending'
