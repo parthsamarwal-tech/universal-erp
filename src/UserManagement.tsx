@@ -34,11 +34,11 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
   async function invite(event: FormEvent) {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
-      const result = await call<{ invited?: boolean; assigned?: boolean; delivery?: string }>(user, `/api/admin/tenants/${tenantId}/users`, {
+      const result = await call<{ invited?: boolean; assigned?: boolean; delivery?: string; requiresSignIn?: boolean; matchingAccountCount?: number }>(user, `/api/admin/tenants/${tenantId}/users`, {
         method: "POST", body: JSON.stringify({ email, role })
       });
       await refresh(); setEmail("");
-      setMessage(result.invited ? (result.delivery === "sent" ? "Invitation saved and email sent successfully." : result.delivery === "failed" ? "Invitation saved, but email delivery failed. Use Resend email below after checking Gmail configuration." : "Invitation saved. Gmail sending is not ready yet; use Resend email after checking the Gmail connection.") : "Existing account assigned to company.");
+      setMessage(result.invited ? (result.requiresSignIn ? `Multiple Firebase accounts use this email. The invitation was sent; the intended user must sign in with this email through the invitation link so access is attached to the correct account. ${result.delivery === "sent" ? "Email sent successfully." : result.delivery === "failed" ? "Email delivery failed; check Gmail and use Resend email." : "Gmail delivery is not connected; use Resend email after connecting Gmail."}` : result.delivery === "sent" ? "Invitation saved and email sent successfully." : result.delivery === "failed" ? "Invitation saved, but email delivery failed. Use Resend email below after checking Gmail configuration." : "Invitation saved. Gmail sending is not ready yet; use Resend email after checking the Gmail connection.") : "Existing account assigned to company.");
     } catch (e) { setMessage(e instanceof Error ? e.message : "Could not add user"); }
     finally { setBusy(false); }
   }
