@@ -36,6 +36,7 @@ export default function App() {
   const [branchCode, setBranchCode] = useState("");
   const [branchAddress, setBranchAddress] = useState("");
   const [notice, setNotice] = useState("");
+  const [bootstrapKey, setBootstrapKey] = useState("");
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
 
@@ -75,6 +76,19 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function bootstrapSuperAdmin(event: React.FormEvent) {
+    event.preventDefault(); if (!user) return; setBusy(true); setNotice("");
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch(`${API}/api/admin/bootstrap`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "X-Bootstrap-Key": bootstrapKey } });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Bootstrap failed (${response.status})`);
+      setBootstrapKey(""); setNotice("Super Admin initialized. Refreshing access…");
+      await loadSession(user);
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Super Admin bootstrap failed"); }
+    finally { setBusy(false); }
+  }
+
   async function createCompany(event: React.FormEvent) {
     event.preventDefault(); if (!user) return; setBusy(true); setNotice("");
     try {
@@ -110,7 +124,7 @@ export default function App() {
       <section className="hero admin-hero"><div><span className="pill">GLOBAL ADMINISTRATION</span><h2>One control centre.<br/>Every business.</h2><p>Provision companies, manage branch structures and monitor tenant access.</p></div><div className="hero-art"><div className="orbit o1"/><div className="orbit o2"/><div className="core">U</div></div></section>
       <div className="section-head"><div><h2>Platform status</h2><p>Live connection and current access level.</p></div><span className="status">{apiStatus}</span></div>
       {notice && <div className="notice">{notice}</div>}
-      {role !== "super_admin" ? <section className="panel access-panel"><div className="module-icon c2">!</div><h2>Super Admin access required</h2><p>Your signed-in account does not currently have the global Super Admin role. Ask the platform owner to provision access through the secure bootstrap process.</p></section> : <>
+      {role !== "super_admin" ? <section className="panel access-panel"><div className="module-icon c2">!</div><h2>Super Admin access required</h2><p>Initialize the first platform owner account using the one-time Cloudflare bootstrap secret.</p><form className="stack-form" onSubmit={bootstrapSuperAdmin}><label>Bootstrap secret<input type="password" value={bootstrapKey} onChange={e => setBootstrapKey(e.target.value)} required autoComplete="off" placeholder="Enter your Cloudflare secret"/></label><button className="primary" disabled={busy || !API}>{busy ? "Initializing…" : "Initialize Super Admin"}</button></form></section> : <>
         <section className="stats"><article><span>Total companies</span><strong>{tenants.length}</strong><small>Registered workspaces</small></article><article><span>Active companies</span><strong>{tenants.filter(t => t.status === "active").length}</strong><small>Currently enabled</small></article><article><span>Suspended companies</span><strong>{tenants.filter(t => t.status === "suspended").length}</strong><small>Access paused</small></article></section>
         <section className="admin-grid"><article className="panel"><div className="panel-heading"><div><h2>Create company</h2><p>Add a new tenant workspace.</p></div><span className="module-icon c0">＋</span></div><form className="stack-form" onSubmit={createCompany}><label>Company name<input value={companyName} onChange={e => setCompanyName(e.target.value)} required minLength={2} maxLength={120} placeholder="Example Business Pvt Ltd"/></label><label>Company URL slug<input value={companySlug} onChange={e => setCompanySlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={60} placeholder="example-business"/></label><button className="primary" disabled={busy}>Create company</button></form></article>
         <article className="panel"><div className="panel-heading"><div><h2>Company directory</h2><p>Select a company to manage its branches.</p></div><span className="module-icon c1">▣</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className={`tenant-row ${selected === t.id ? "selected" : ""}`} key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span><button className="text-button" disabled={busy} onClick={() => void toggleTenant(t)}>{t.status === "active" ? "Suspend" : "Activate"}</button></div>) : <p className="empty">No companies created yet.</p>}</div></article></section>
