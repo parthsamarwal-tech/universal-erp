@@ -231,8 +231,30 @@ export default {
 
     const auth = await authenticate(request, env);
     if (isResponse(auth)) return json(await auth.json(), auth.status, cors);
-    if (auth.account.global_role !== "super_admin") return json({ error: "Super Admin permission required" }, 403, cors);
+    const isSuperAdmin = auth.account.global_role === "super_admin";
 
+    if (url.pathname === "/api/my/tenants" && request.method === "GET") {
+      const result = await env.DB.prepare(`SELECT t.id, t.name, t.slug, t.status, t.created_at,
+        m.role AS membership_role FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
+        WHERE m.uid = ? AND m.status = 'active' AND t.status = 'active' ORDER BY t.name`)
+        .bind(auth.claims.sub).all();
+      return json({ tenants: result.results ?? [] }, 200, cors);
+    }
+
+    const scopedTenantMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)(?:\\/|$)/i);
+    if (scopedTenantMatch && !isSuperAdmin) {
+      const membership = await env.DB.prepare(`SELECT m.role FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
+        WHERE m.tenant_id = ? AND m.uid = ? AND m.status = 'active' AND t.status = 'active'`)
+        .bind(scopedTenantMatch[1], auth.claims.sub).first<{ role: string }>();
+      if (!membership || !["owner", "admin"].includes(membership.role)) {
+        return json({ error: "Company Admin permission required for this workspace" }, 403, cors);
+      }
+    }
+
+    const globalOnlyRoute = url.pathname === "/api/admin/tenants" ||
+      url.pathname === "/api/admin/integrations/gmail/connect" ||
+      /^\\/api\\/admin\\/tenants\\/[a-f0-9-]+$/i.test(url.pathname);
+    if (globalOnlyRoute && !isSuperAdmin) return json({ error: "Super Admin permission required" }, 403, cors);
 
     if (url.pathname === "/api/admin/integrations/gmail/connect" && request.method === "POST") {
       if (!env.GMAIL_CLIENT_ID) return json({ error: "GMAIL_CLIENT_ID Worker secret is not configured" }, 503, cors);
