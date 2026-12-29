@@ -5,22 +5,46 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Membership documents are created/changed only by trusted Admin SDK
+    // provisioning code. Document ID: <tenantId>__<firebaseUid>.
+    function membershipPath(tenantId) {
+      return /databases/$(database)/documents/tenantMembers/$(tenantId + "__" + request.auth.uid);
+    }
+
     function memberOf(tenantId) {
       return signedIn()
-        && exists(/databases/$(database)/documents/tenants/$(tenantId)/members/$(request.auth.uid));
+        && exists(membershipPath(tenantId))
+        && get(membershipPath(tenantId)).data.status == "active";
     }
 
-    // Tenant data is private to authenticated members of that tenant.
+    function hasTenantRole(tenantId, allowedRoles) {
+      return memberOf(tenantId)
+        && get(membershipPath(tenantId)).data.role in allowedRoles;
+    }
+
+    // Private tenant-scoped business records.
+    // Initial baseline: all active members can read; only tenant owners/admins
+    // can write until module-specific permissions are introduced.
     match /tenants/{tenantId}/{document=**} {
-      allow read, write: if memberOf(tenantId);
+      allow read: if memberOf(tenantId);
+      allow create, update, delete: if hasTenantRole(tenantId, ["owner", "admin"]);
     }
 
-    // Tenant membership records are provisioned by trusted server-side workflows.
-    match /tenants/{tenantId}/members/{userId} {
-      allow read: if signedIn() && request.auth.uid == userId;
+    // Membership and profile records are never client-writable.
+    match /tenantMembers/{membershipId} {
+      allow read: if signedIn()
+        && resource.data.userId == request.auth.uid;
       allow write: if false;
     }
 
+    match /userProfiles/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(["displayName", "photoURL", "phone", "updatedAt"]);
+      allow delete: if false;
+    }
+
+    // Default deny for all collections not explicitly covered above.
     match /{document=**} {
       allow read, write: if false;
     }
