@@ -130,6 +130,25 @@ export default {
     }
 
     const branchMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/branches$/i);
+    if (branchMatch && request.method === "GET") {
+      const tenantId = branchMatch[1];
+      const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ?").bind(tenantId).first<{ id: string }>();
+      if (!tenant) return json({ error: "Company not found" }, 404, cors);
+      const result = await env.DB.prepare("SELECT id, tenant_id AS tenantId, name, code, address, status, created_at AS createdAt FROM branches WHERE tenant_id = ? ORDER BY name")
+        .bind(tenantId).all();
+      return json({ branches: result.results ?? [] }, 200, cors);
+    }
+
+    const tenantStatusMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)$/i);
+    if (tenantStatusMatch && request.method === "PATCH") {
+      let body: { status?: string };
+      try { body = await request.json() as { status?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+      if (body.status !== "active" && body.status !== "suspended") return json({ error: "Status must be active or suspended" }, 400, cors);
+      const result = await env.DB.prepare("UPDATE tenants SET status = ? WHERE id = ?").bind(body.status, tenantStatusMatch[1]).run();
+      if (!result.meta.changes) return json({ error: "Company not found" }, 404, cors);
+      return json({ updated: true, id: tenantStatusMatch[1], status: body.status }, 200, cors);
+    }
+
     if (branchMatch && request.method === "POST") {
       const tenantId = branchMatch[1];
       let body: { name?: string; code?: string; address?: string };
