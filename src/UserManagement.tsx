@@ -38,7 +38,7 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
         method: "POST", body: JSON.stringify({ email, role })
       });
       await refresh(); setEmail("");
-      setMessage(result.invited ? "Invitation saved. Email delivery is pending provider configuration; share the invitation process securely." : "Existing account assigned to company.");
+      setMessage(result.invited ? (result.delivery === "sent" ? "Invitation saved and email sent successfully." : result.delivery === "failed" ? "Invitation saved, but email delivery failed. Use Resend email below after checking Gmail configuration." : "Invitation saved. Gmail sending is not ready yet; use Resend email after checking the Gmail connection.") : "Existing account assigned to company.");
     } catch (e) { setMessage(e instanceof Error ? e.message : "Could not add user"); }
     finally { setBusy(false); }
   }
@@ -65,6 +65,6 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
       {members.map(m => <div className="user-table-row" key={m.uid}><div><b>{m.email || m.uid}</b><small>{m.uid}</small></div><select aria-label={`Role for ${m.email || m.uid}`} value={m.role} disabled={busy || m.role === "owner"} onChange={e => void update(m.uid,{role:e.target.value})}>{roles.map(r=><option key={r} value={r}>{r}</option>)}</select><span className={`member-status ${m.status}`}>{m.status}</span><button className="text-button" disabled={busy || m.role === "owner"} onClick={() => void update(m.uid,{status:m.status === "active" ? "disabled" : "active"})}>{m.status === "active" ? "Disable" : "Enable"}</button></div>)}
     </div> : <p className="empty">No company users yet.</p>}
     <h3 className="subheading">Pending invitations</h3>
-    {invitations.filter(i=>i.status==="pending").length ? invitations.filter(i=>i.status==="pending").map(i=><div className="invitation-row" key={i.id}><span>{i.email}</span><span>{i.role}</span><span className="member-status pending">pending</span></div>) : <p className="empty">No pending invitations.</p>}
+    {invitations.filter(i=>i.status==="pending").length ? invitations.filter(i=>i.status==="pending").map(i=><div className="invitation-row" key={i.id}><span>{i.email}</span><span>{i.role}</span><span className="member-status pending">pending</span><button className="text-button" disabled={busy} onClick={async () => { setBusy(true); setMessage(""); try { const result = await call<{ delivery: string }>(user, `/api/admin/tenants/${tenantId}/invitations/${i.id}/resend`, { method: "POST" }); setMessage(result.delivery === "sent" ? `Invitation email sent to ${i.email}.` : "Invitation is still pending. Gmail connection or provider configuration is incomplete."); } catch (e) { setMessage(e instanceof Error ? e.message : "Email resend failed"); } finally { setBusy(false); } }}>Resend email</button></div>) : <p className="empty">No pending invitations.</p>}
   </section>;
 }
