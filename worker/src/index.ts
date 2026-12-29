@@ -144,7 +144,7 @@ export default {
       return json({ branches: result.results ?? [] }, 200, cors);
     }
 
-    const tenantStatusMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)$/i);
+    const tenantStatusMatch = url.pathname.match(new RegExp("^/api/admin/tenants/([a-f0-9-]+)$", "i"));
     if (tenantStatusMatch && request.method === "PATCH") {
       let body: { status?: string };
       try { body = await request.json() as { status?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
