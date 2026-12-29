@@ -37,8 +37,14 @@ jobs:
         env:
           VITE_API_BASE_URL: https://universal-erp-api.parthsamarwal.workers.dev
 
+      - name: Ensure Cloudflare Pages project exists
+        run: npx wrangler pages project create universal-erp-frontend --production-branch main || echo "Pages project may already exist; continuing to deploy."
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy to Cloudflare Pages
-        run: npx wrangler pages deploy dist --project-name universal-erp-frontend --branch main
+        run: npx wrangler pages deploy dist --project-name universal-erp-frontend --branch main --config wrangler.pages.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
