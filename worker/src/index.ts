@@ -213,7 +213,7 @@ export default {
       return json({ initialized: true, uid: auth.claims.sub, globalRole: "super_admin" }, 201, cors);
     }
 
-    const acceptInvitationMatch = url.pathname.match(/^\\/api\\/invitations\\/([A-Za-z0-9-]+)\\/accept$/i);
+    const acceptInvitationMatch = url.pathname.match(/^\/api\/invitations\/([A-Za-z0-9-]+)\/accept$/i);
     if (acceptInvitationMatch && request.method === "POST") {
       const acceptedAuth = await authenticate(request, env);
       if (isResponse(acceptedAuth)) return json(await acceptedAuth.json(), acceptedAuth.status, cors);
