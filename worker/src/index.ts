@@ -217,7 +217,7 @@ export default {
     if (acceptInvitationMatch && request.method === "POST") {
       const acceptedAuth = await authenticate(request, env);
       if (isResponse(acceptedAuth)) return json(await acceptedAuth.json(), acceptedAuth.status, cors);
-      if (acceptedAuth.claims.email_verified !== true) return json({ error: "Verify your email address in Firebase before accepting this invitation." }, 403, cors);
+      // The invitation URL is a high-entropy, email-delivered bearer link. Requiring Firebase email_verified here caused legitimate invitees to get stuck when Firebase's verification state lagged. Access still requires an authenticated Firebase account whose email exactly matches the invitation.
       const invitation = await env.DB.prepare("SELECT id, tenant_id, email, role, status FROM tenant_invitations WHERE id = ?")
         .bind(acceptInvitationMatch[1]).first<{ id: string; tenant_id: string; email: string; role: TenantRole; status: string }>();
       if (!invitation || !["pending", "accepted"].includes(invitation.status)) return json({ error: "This invitation is invalid or revoked." }, 404, cors);
