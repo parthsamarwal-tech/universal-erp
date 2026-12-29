@@ -37,3 +37,11 @@ CREATE TABLE IF NOT EXISTS branches (
 
 CREATE INDEX IF NOT EXISTS idx_tenant_members_uid ON tenant_members(uid);
 CREATE INDEX IF NOT EXISTS idx_branches_tenant ON branches(tenant_id);
+
+-- A single-row lock makes first Super Admin provisioning one-time, including
+-- concurrent bootstrap requests. The Worker inserts id='primary' exactly once.
+CREATE TABLE IF NOT EXISTS super_admin_lock (
+  id TEXT PRIMARY KEY CHECK (id = 'primary'),
+  uid TEXT NOT NULL REFERENCES user_accounts(uid),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
