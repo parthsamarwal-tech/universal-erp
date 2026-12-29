@@ -11,6 +11,7 @@ on:
       - "package-lock.json"
       - "tsconfig*.json"
       - "vite.config.ts"
+      - "wrangler.pages.toml"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
