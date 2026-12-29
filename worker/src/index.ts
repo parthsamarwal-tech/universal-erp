@@ -275,6 +275,20 @@ export default {
       catch { delivery = "failed"; }
       return json({ invited: true, invitationId, email, role: body.role, delivery }, 201, cors);
     }
+    const resendMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/invitations\/([A-Za-z0-9-]+)\/resend$/i);
+    if (resendMatch && request.method === "POST") {
+      const invitation = await env.DB.prepare("SELECT i.id, i.email, i.role, i.status, t.name AS company FROM tenant_invitations i JOIN tenants t ON t.id = i.tenant_id WHERE i.id = ? AND i.tenant_id = ?")
+        .bind(resendMatch[2], resendMatch[1]).first<{ id: string; email: string; role: string; status: string; company: string }>();
+      if (!invitation) return json({ error: "Invitation not found" }, 404, cors);
+      if (invitation.status !== "pending") return json({ error: "Only pending invitations can be resent" }, 409, cors);
+      try {
+        const sent = await sendGmailInvitation(env, invitation.email, invitation.role, invitation.company);
+        return json({ resent: true, email: invitation.email, delivery: sent ? "sent" : "pending-gmail-connection" }, 200, cors);
+      } catch {
+        return json({ error: "Gmail delivery failed. Check the Gmail connection and Worker provider configuration, then retry." }, 502, cors);
+      }
+    }
+
     const memberRoleMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)$/i);
     if (memberRoleMatch && request.method === "PATCH") {
       let body: { role?: string; status?: string };
