@@ -140,14 +140,23 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
-    const allowed = env.ALLOWED_ORIGIN ?? "http://localhost:5173";
-    if (origin && origin !== allowed) return json({ error: "Origin not allowed" }, 403);
+    // Keep the production Pages origin explicitly allowlisted; normalize dashboard values
+    // so an accidental trailing slash does not silently disable CORS.
+    const allowedOrigins = new Set(
+      [env.ALLOWED_ORIGIN, "https://universal-erp-frontend.pages.dev"]
+        .filter((value): value is string => Boolean(value))
+        .map((value) => value.trim().replace(/\\/$/, ""))
+    );
+    const normalizedOrigin = origin?.replace(/\\/$/, "");
+    const originAllowed = !origin || (normalizedOrigin !== undefined && allowedOrigins.has(normalizedOrigin));
     const cors: HeadersInit = {
-      ...(origin ? { "access-control-allow-origin": origin } : {}),
+      ...(origin && originAllowed ? { "access-control-allow-origin": origin } : {}),
       "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
       "access-control-allow-headers": "Content-Type,Authorization,X-Bootstrap-Key",
+      "access-control-max-age": "86400",
       "vary": "Origin"
     };
+    if (!originAllowed) return json({ error: "Origin not allowed" }, 403, cors);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") return json({ ok: true, service: "universal-erp-api" }, 200, cors);
