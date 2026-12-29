@@ -220,7 +220,7 @@ export default {
 
     if (url.pathname === "/api/admin/integrations/gmail/connect" && request.method === "POST") {
       if (!env.GMAIL_CLIENT_ID) return json({ error: "GMAIL_CLIENT_ID Worker secret is not configured" }, 503, cors);
-      const state = toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
+      const state = toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       await env.DB.prepare("INSERT INTO gmail_oauth_states (state) VALUES (?)").bind(state).run();
       const redirectUri = "https://universal-erp-api.parthsamarwal.workers.dev/api/integrations/gmail/callback";
       const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
