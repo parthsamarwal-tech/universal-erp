@@ -130,6 +130,7 @@ export default function App() {
   const loadTenants = useCallback(async (current: User) => {
     const result = await api<{ tenants: Tenant[] }>(current, "/api/admin/tenants");
     setTenants(result.tenants);
+    setSelected(previous => result.tenants.some(tenant => tenant.id === previous) ? previous : (result.tenants[0]?.id || ""));
   }, []);
 
   const loadSession = useCallback(async (current: User) => {
