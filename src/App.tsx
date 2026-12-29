@@ -5,6 +5,7 @@ import UserManagement from "./UserManagement";
 
 type Tenant = { id: string; name: string; slug: string; status: "active" | "suspended"; created_at?: string; membership_role?: string };
 type Branch = { id: string; tenantId: string; name: string; code: string; address?: string | null; status: string };
+type AuditLog = { id: string; action: string; entityType: string; entityId: string | null; details: string; createdAt: string; actorEmail: string | null };
 const API = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
 async function api<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
@@ -31,6 +32,7 @@ export default function App() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [selected, setSelected] = useState("");
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [companyName, setCompanyName] = useState("");
   const [companySlug, setCompanySlug] = useState("");
   const [branchName, setBranchName] = useState("");
@@ -128,6 +130,13 @@ export default function App() {
       .catch(error => setNotice(error instanceof Error ? error.message : "Unable to load branches"));
   }, [user, selected, role, companyRole]);
 
+  useEffect(() => {
+    if (!user || !selected || (role !== "super_admin" && !["owner", "admin"].includes(companyRole))) { setAuditLogs([]); return; }
+    void api<{ logs: AuditLog[] }>(user, `/api/admin/tenants/${selected}/audit-logs`)
+      .then(result => setAuditLogs(result.logs))
+      .catch(error => setNotice(error instanceof Error ? error.message : "Unable to load audit log"));
+  }, [user, selected, role, companyRole, branches.length]);
+
   async function refreshCompanyWorkspace() {
     if (!user) return;
     setWorkspaceBusy(true);
@@ -207,6 +216,7 @@ export default function App() {
         {role === "super_admin" && <section className="admin-grid" id="companies"><article className="panel"><div className="panel-heading"><div><h2>Create company</h2><p>Add a new tenant workspace.</p></div><span className="module-icon c0">＋</span></div><form className="stack-form" onSubmit={createCompany}><label>Company name<input value={companyName} onChange={e => setCompanyName(e.target.value)} required minLength={2} maxLength={120} placeholder="Example Business Pvt Ltd"/></label><label>Company URL slug<input value={companySlug} onChange={e => setCompanySlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={60} placeholder="example-business"/></label><button className="primary" disabled={busy}>Create company</button></form></article>
         <article className="panel"><div className="panel-heading"><div><h2>Company directory</h2><p>Select a company to manage its branches.</p></div><span className="module-icon c1">▣</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className={`tenant-row ${selected === t.id ? "selected" : ""}`} key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span><button className="text-button" disabled={busy} onClick={() => void toggleTenant(t)}>{t.status === "active" ? "Suspend" : "Activate"}</button></div>) : <p className="empty">No companies created yet.</p>}</div></article></section>}
         {selected && (role === "super_admin" || ["owner", "admin"].includes(companyRole)) && <section className="panel branch-panel" id="branches"><div className="panel-heading"><div><h2>Branch management</h2><p>{tenants.find(t => t.id === selected)?.name || "Selected company"}</p></div><span className="module-icon c3">⌘</span></div><form className="branch-form" onSubmit={createBranch}><label>Branch name<input value={branchName} onChange={e => setBranchName(e.target.value)} required minLength={2} placeholder="Head Office"/></label><label>Branch code<input value={branchCode} onChange={e => setBranchCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))} required pattern="[A-Z0-9_-]{2,20}" maxLength={20} placeholder="HO01"/></label><label>Address<input value={branchAddress} onChange={e => setBranchAddress(e.target.value)} placeholder="Branch address"/></label><button className="primary" disabled={busy}>Add branch</button></form><div className="branch-list">{branches.length ? branches.map(b => <div className="branch-row" key={b.id}><div><b>{b.name}</b><small>{b.address || "No address provided"}</small></div><span>{b.code}</span></div>) : <p className="empty">No branches added for this company.</p>}</div></section>}
+        {selected && (role === "super_admin" || ["owner", "admin"].includes(companyRole)) && <section className="panel" id="audit-logs"><div className="panel-heading"><div><h2>Audit log</h2><p>Recent company-level security and administration activity.</p></div><span className="module-icon c2">◷</span></div>{auditLogs.length ? <div className="branch-list">{auditLogs.map(log => <div className="branch-row" key={log.id}><div><b>{log.action.replace(/\./g, " ")}</b><small>{log.actorEmail || "System"} · {log.entityType}{log.entityId ? ` · ${log.entityId}` : ""}</small></div><span>{new Date(log.createdAt).toLocaleString()}</span></div>)}</div> : <p className="empty">No audit events recorded yet. New branch, invitation and membership changes will appear here.</p>}</section>}
         <section id="user-management" className="user-management-anchor">{selected && user ? <UserManagement user={user} tenantId={selected} /> : <article className="panel"><div className="panel-heading"><div><h2>User management</h2><p>Select a company first to manage its users and access.</p></div><span className="module-icon c4">♙</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className="tenant-row" key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span></div>) : <p className="empty">Create a company before adding users.</p>}</div></article>}</section>
       </>}
       <footer>Universal ERP · {role === "super_admin" ? "Super Admin" : "Company Admin"} workspace · Firebase + Cloudflare D1</footer>
