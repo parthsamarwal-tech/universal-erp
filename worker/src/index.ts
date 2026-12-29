@@ -117,11 +117,11 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
   if (!stored) return false;
   const refreshToken = await decryptRefreshToken(stored.encrypted_value, stored.iv, env.GMAIL_TOKEN_ENCRYPTION_KEY);
   const response = await fetch("https://oauth2.googleapis.com/token", { method:"POST", headers:{"content-type":"application/x-www-form-urlencoded"}, body:new URLSearchParams({client_id:env.GMAIL_CLIENT_ID,client_secret:env.GMAIL_CLIENT_SECRET,refresh_token:refreshToken,grant_type:"refresh_token"}) });
-  const tokens = await response.json() as {access_token?:string};
-  if (!response.ok || !tokens.access_token) throw new Error("Gmail token refresh failed");
+  const tokens = await response.json() as {access_token?:string;error?:string};
+  if (!response.ok || !tokens.access_token) throw new Error(`GMAIL_TOKEN_REFRESH_${tokens.error || response.status}`);
   const profileResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", {headers:{authorization:`Bearer ${tokens.access_token}`}});
-  const profile = await profileResponse.json() as {emailAddress?:string};
-  if (!profileResponse.ok || !profile.emailAddress) throw new Error("Gmail sender profile unavailable");
+  const profile = await profileResponse.json() as {emailAddress?:string;error?:{status?:string;message?:string}};
+  if (!profileResponse.ok || !profile.emailAddress) throw new Error(`GMAIL_PROFILE_${profile.error?.status || profileResponse.status}`);
   const message = [
     `From: Universal ERP <${profile.emailAddress}>`, `To: ${recipient}`,
     `Subject: Invitation to join ${company} on Universal ERP`,
@@ -132,7 +132,10 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
   ].join("\r\n");
   const raw = base64Url(message);
   const sent = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {method:"POST",headers:{authorization:`Bearer ${tokens.access_token}`,"content-type":"application/json"},body:JSON.stringify({raw})});
-  if (!sent.ok) throw new Error("Gmail API send failed");
+  if (!sent.ok) {
+    const failure = await sent.json().catch(() => ({})) as { error?: { status?: string; message?: string } };
+    throw new Error(`GMAIL_SEND_${failure.error?.status || sent.status}`);
+  }
   return true;
 }
 
@@ -284,8 +287,10 @@ export default {
       try {
         const sent = await sendGmailInvitation(env, invitation.email, invitation.role, invitation.company);
         return json({ resent: true, email: invitation.email, delivery: sent ? "sent" : "pending-gmail-connection" }, 200, cors);
-      } catch {
-        return json({ error: "Gmail delivery failed. Check the Gmail connection and Worker provider configuration, then retry." }, 502, cors);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "GMAIL_UNKNOWN_ERROR";
+        console.error("Gmail invitation delivery failed:", code);
+        return json({ error: `Gmail delivery failed (${code}). Check the Gmail authorization and provider configuration, then retry.` }, 502, cors);
       }
     }
 
