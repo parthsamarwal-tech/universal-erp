@@ -70,7 +70,7 @@ export default function App() {
   useEffect(() => {
     if (!inviteId || !inviteInfo || !user || !user.emailVerified || user.email?.toLowerCase() !== inviteInfo.email.toLowerCase() || inviteComplete) return;
     void api(user, `/api/invitations/${encodeURIComponent(inviteId)}/accept`, { method: "POST" })
-      .then(() => { setInviteComplete(true); setInviteMessage("Your email is verified and company access is active."); })
+      .then(() => { setInviteComplete(true); setInviteMessage("Your email is verified and company access is active."); setAuthRefresh(value => value + 1); })
       .catch(error => setInviteError(error instanceof Error ? error.message : "Invitation acceptance failed."));
   }, [inviteId, inviteInfo, user, inviteComplete, authRefresh]);
 
@@ -120,6 +120,7 @@ export default function App() {
       await api(user, `/api/invitations/${encodeURIComponent(inviteInfo.id)}/accept`, { method: "POST" });
       setInviteComplete(true);
       setInviteMessage("Your email is verified and company access is active.");
+      setAuthRefresh(value => value + 1);
     } catch (error) {
       setInviteError(error instanceof Error ? error.message : "Invitation acceptance failed.");
     } finally {
@@ -154,7 +155,7 @@ export default function App() {
   useEffect(() => {
     if (user) void loadSession(user);
     else { setRole(""); setTenants([]); setBranches([]); setSelected(""); }
-  }, [user, loadSession]);
+  }, [user, loadSession, authRefresh]);
 
   useEffect(() => {
     if (!user || !selected || (role !== "super_admin" && !["owner", "admin"].includes(companyRole))) { setBranches([]); return; }
