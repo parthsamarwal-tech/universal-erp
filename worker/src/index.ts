@@ -321,13 +321,30 @@ export default {
         await env.DB.prepare("INSERT INTO tenant_members (tenant_id, uid, role) VALUES (?, ?, ?) ON CONFLICT(tenant_id, uid) DO UPDATE SET role = excluded.role, status = 'active'").bind(memberMatch[1], existing.uid, body.role).run();
         return json({ assigned: true, email, role: body.role }, 200, cors);
       }
-      const invitationId = crypto.randomUUID();
-      try { await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)").bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run(); }
-      catch { return json({ error: "An invitation for this email already exists" }, 409, cors); }
+      const existingInvitation = await env.DB.prepare("SELECT id, status FROM tenant_invitations WHERE tenant_id = ? AND lower(email) = lower(?) ORDER BY created_at DESC LIMIT 1")
+        .bind(memberMatch[1], email).first<{ id: string; status: string }>();
+      let invitationId = existingInvitation?.id || crypto.randomUUID();
+      if (existingInvitation?.status === "accepted") {
+        return json({ error: "This user has already accepted the company invitation. Refresh the company users list." }, 409, cors);
+      }
+      if (existingInvitation?.status === "revoked" || existingInvitation?.status === "expired") {
+        invitationId = crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)")
+          .bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run();
+      } else if (existingInvitation) {
+        await env.DB.prepare("UPDATE tenant_invitations SET role = ?, invited_by = ? WHERE id = ? AND status = 'pending'")
+          .bind(body.role, auth.claims.sub, invitationId).run();
+      } else {
+        await env.DB.prepare("INSERT INTO tenant_invitations (id, tenant_id, email, role, invited_by) VALUES (?, ?, ?, ?, ?)")
+          .bind(invitationId, memberMatch[1], email, body.role, auth.claims.sub).run();
+      }
       let delivery = "pending-gmail-connection";
       try { if (await sendGmailInvitation(env, email, body.role, tenant.name, invitationId)) delivery = "sent"; }
-      catch { delivery = "failed"; }
-      return json({ invited: true, invitationId, email, role: body.role, delivery }, 201, cors);
+      catch (error) {
+        delivery = "failed";
+        console.error("Gmail invitation delivery failed:", error instanceof Error ? error.message : "GMAIL_UNKNOWN_ERROR");
+      }
+      return json({ invited: true, resent: Boolean(existingInvitation), invitationId, email, role: body.role, delivery }, existingInvitation ? 200 : 201, cors);
     }
     const resendMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/invitations\/([A-Za-z0-9-]+)\/resend$/i);
     if (resendMatch && request.method === "POST") {
