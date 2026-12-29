@@ -104,6 +104,29 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function refreshAndAcceptInvitation() {
+    if (!user || !inviteInfo) return;
+    setBusy(true); setInviteError("");
+    try {
+      await user.reload();
+      await user.getIdToken(true);
+      if (!user.emailVerified) {
+        setInviteMessage("Email is not verified yet. Open the verification email, click Verify Email, then press this button again.");
+        return;
+      }
+      if (user.email?.toLowerCase() !== inviteInfo.email.toLowerCase()) {
+        throw new Error("Please sign in using the invited email address.");
+      }
+      await api(user, `/api/invitations/${encodeURIComponent(inviteInfo.id)}/accept`, { method: "POST" });
+      setInviteComplete(true);
+      setInviteMessage("Your email is verified and company access is active.");
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : "Invitation acceptance failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const loadTenants = useCallback(async (current: User) => {
     const result = await api<{ tenants: Tenant[] }>(current, "/api/admin/tenants");
     setTenants(result.tenants);
@@ -193,7 +216,7 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  if (inviteId) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Secure invitation</small></div></div>{inviteLoading ? <><h1>Loading invitation…</h1><p>Please wait while we verify your invitation.</p></> : inviteComplete ? <><span className="eyebrow">INVITATION ACCEPTED</span><h1>Welcome to {inviteInfo?.company}</h1><p>{inviteMessage || `Your company access has been activated as ${inviteInfo?.role}.`}</p><button className="primary full" onClick={() => { window.history.replaceState({}, "", "/"); setInviteComplete(false); }}>Continue to sign in</button></> : inviteInfo ? <><span className="eyebrow">YOU’RE INVITED</span><h1>Join {inviteInfo.company}</h1><p>You have been invited as <b>{inviteInfo.role}</b>. Use <b>{inviteInfo.email}</b> to continue.</p>{inviteMessage && <div className="notice">{inviteMessage}</div>}<form onSubmit={acceptInvitation}><label>Email address<input type="email" value={inviteInfo.email} readOnly/></label><label>{inviteMode === "create" ? "Create password" : "Account password"}<input type="password" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} required minLength={6} autoComplete={inviteMode === "create" ? "new-password" : "current-password"} placeholder="At least 6 characters"/></label>{inviteError && <div className="error">{inviteError}</div>}<button className="primary full" disabled={busy}>{busy ? "Please wait…" : inviteMode === "create" ? "Create account & continue" : "Sign in & continue"}</button>{inviteMode === "signin" && <button type="button" className="text-button" onClick={() => { setInviteMode("create"); setInviteError(""); }}>Create a new account instead</button>}</form></> : <><h1>Invitation unavailable</h1><p>{inviteError || "This invitation link is not valid."}</p></>}<small className="login-foot">Only the invited email address can activate this invitation.</small></section></main>;
+  if (inviteId) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Secure invitation</small></div></div>{inviteLoading ? <><h1>Loading invitation…</h1><p>Please wait while we verify your invitation.</p></> : inviteComplete ? <><span className="eyebrow">INVITATION ACCEPTED</span><h1>Welcome to {inviteInfo?.company}</h1><p>{inviteMessage || `Your company access has been activated as ${inviteInfo?.role}.`}</p><button className="primary full" onClick={() => { window.history.replaceState({}, "", "/"); setInviteComplete(false); }}>Continue to sign in</button></> : inviteInfo ? <><span className="eyebrow">YOU’RE INVITED</span><h1>Join {inviteInfo.company}</h1><p>You have been invited as <b>{inviteInfo.role}</b>. Use <b>{inviteInfo.email}</b> to continue.</p>{inviteMessage && <div className="notice">{inviteMessage}</div>}<form onSubmit={acceptInvitation}><label>Email address<input type="email" value={inviteInfo.email} readOnly/></label><label>{inviteMode === "create" ? "Create password" : "Account password"}<input type="password" value={invitePassword} onChange={e => setInvitePassword(e.target.value)} required minLength={6} autoComplete={inviteMode === "create" ? "new-password" : "current-password"} placeholder="At least 6 characters"/></label>{inviteError && <div className="error">{inviteError}</div>}<button className="primary full" disabled={busy}>{busy ? "Please wait…" : inviteMode === "create" ? "Create account & continue" : "Sign in & continue"}</button>{inviteMode === "signin" && <button type="button" className="text-button" onClick={() => { setInviteMode("create"); setInviteError(""); }}>Create a new account instead</button>}</form>{user && user.email?.toLowerCase() === inviteInfo.email.toLowerCase() && <button type="button" className="primary full" disabled={busy} onClick={refreshAndAcceptInvitation}>{busy ? "Checking verification…" : "I have verified my email — activate access"}</button>}</> : <><h1>Invitation unavailable</h1><p>{inviteError || "This invitation link is not valid."}</p></>}<small className="login-foot">Only the invited email address can activate this invitation.</small></section></main>;
 
   if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
 
