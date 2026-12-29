@@ -3,7 +3,7 @@ main = "worker/src/index.ts"
 compatibility_date = "2026-12-29"
 
 [vars]
-ALLOWED_ORIGIN = "http://localhost:5173"
+ALLOWED_ORIGIN = "https://universal-erp-frontend.pages.dev"
 FIREBASE_PROJECT_ID = "universal-erp-af04d"
 
 [[d1_databases]]
