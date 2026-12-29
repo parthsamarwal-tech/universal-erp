@@ -107,19 +107,25 @@ export default function App() {
   }
 
   async function refreshAndAcceptInvitation() {
-    if (!user || !inviteInfo) return;
+    if (!inviteInfo) return;
     setBusy(true); setInviteError("");
     try {
-      await user.reload();
-      await user.getIdToken(true);
-      if (!user.emailVerified) {
-        setInviteMessage("Email is not verified yet. Open the verification email, click Verify Email, then press this button again.");
+      // Always read the current Firebase user after reload; the React auth
+      // state can retain an older User snapshot after the verification link returns.
+      let current = auth.currentUser;
+      if (!current) throw new Error("Please sign in using the invited email address first.");
+      await current.reload();
+      current = auth.currentUser;
+      if (!current) throw new Error("Your sign-in session expired. Please sign in again.");
+      await current.getIdToken(true);
+      if (!current.emailVerified) {
+        setInviteMessage("Firebase still reports this email as unverified. Open the latest verification email while signed in as parthsaini202129@gmail.com, complete Verify Email, then return here and refresh.");
         return;
       }
-      if (user.email?.toLowerCase() !== inviteInfo.email.toLowerCase()) {
+      if (current.email?.toLowerCase() !== inviteInfo.email.toLowerCase()) {
         throw new Error("Please sign in using the invited email address.");
       }
-      await api(user, `/api/invitations/${encodeURIComponent(inviteInfo.id)}/accept`, { method: "POST" });
+      await api(current, `/api/invitations/${encodeURIComponent(inviteInfo.id)}/accept`, { method: "POST" });
       setInviteComplete(true);
       setInviteMessage("Your email is verified and company access is active.");
       setAuthRefresh(value => value + 1);
