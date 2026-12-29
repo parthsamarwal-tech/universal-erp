@@ -234,21 +234,32 @@ export default {
     const isSuperAdmin = auth.account.global_role === "super_admin";
 
     if (url.pathname === "/api/my/tenants" && request.method === "GET") {
-      // A verified Firebase identity matching an invitation email may activate its
-      // pending invitation on first workspace load. Then repair any missing membership.
-      // Existing inactive memberships are deliberately never reactivated here.
+      // A verified identity can auto-activate only its own still-pending invitation.
+      // This also repairs an existing disabled membership, but never reactivates an
+      // already-accepted or revoked invitation without a fresh pending invitation.
       if (auth.claims.email && auth.claims.email_verified === true) {
-        await env.DB.prepare(`UPDATE tenant_invitations SET status = 'accepted'
-          WHERE lower(email) = lower(?) AND status = 'pending'
-          AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`)
-          .bind(auth.claims.email).run();
-        await env.DB.prepare(`INSERT INTO tenant_members (tenant_id, uid, role)
-          SELECT i.tenant_id, ?, i.role FROM tenant_invitations i
-          JOIN tenants t ON t.id = i.tenant_id
-          WHERE lower(i.email) = lower(?) AND i.status = 'accepted' AND t.status = 'active'
-          AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = i.tenant_id AND m.uid = ?)
-          ON CONFLICT(tenant_id, uid) DO NOTHING`)
-          .bind(auth.claims.sub, auth.claims.email, auth.claims.sub).run();
+        await env.DB.batch([
+          env.DB.prepare(`INSERT INTO tenant_members (tenant_id, uid, role)
+            SELECT i.tenant_id, ?, i.role FROM tenant_invitations i
+            JOIN tenants t ON t.id = i.tenant_id
+            WHERE lower(i.email) = lower(?) AND i.status = 'pending' AND t.status = 'active'`
+          ).bind(auth.claims.sub, auth.claims.email),
+          env.DB.prepare(`UPDATE tenant_invitations SET status = 'accepted'
+            WHERE lower(email) = lower(?) AND status = 'pending'
+            AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')`)
+            .bind(auth.claims.email)
+        ]);
+        // If a membership row already exists in disabled state, activate it only
+        // when a pending invitation for this exact verified email was just accepted.
+        await env.DB.prepare(`UPDATE tenant_members SET status = 'active'
+          WHERE uid = ? AND tenant_id IN (
+            SELECT tenant_id FROM tenant_invitations
+            WHERE lower(email) = lower(?) AND status = 'accepted'
+          ) AND EXISTS (
+            SELECT 1 FROM tenant_invitations i
+            WHERE i.tenant_id = tenant_members.tenant_id
+              AND lower(i.email) = lower(?) AND i.status = 'accepted'
+          )`).bind(auth.claims.sub, auth.claims.email, auth.claims.email).run();
       }
       const result = await env.DB.prepare(`SELECT t.id, t.name, t.slug, t.status, t.created_at,
         m.role AS membership_role FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
