@@ -22,5 +22,8 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Test code generation engine
+        run: npm test
+
       - name: Validate Cloudflare Worker bundle (dry run)
         run: npx wrangler deploy --dry-run
