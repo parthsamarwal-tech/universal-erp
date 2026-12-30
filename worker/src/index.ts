@@ -317,7 +317,7 @@ export default {
       if (!membership) return json({ error: "Active company membership required" }, 403, cors);
       if (!["owner", "admin"].includes(membership.role)) {
         const tail = url.pathname.slice(scopedTenantMatch[0].length);
-        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") || tail.startsWith("payroll") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") || tail.startsWith("purchase") ? "procurement" : tail.startsWith("sales") ? "crm" : "dashboard";
+        const module = tail.startsWith("module-records") || tail.startsWith("module-catalog") ? "modules" : tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") || tail.startsWith("payroll") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") || tail.startsWith("purchase") ? "procurement" : tail.startsWith("sales") ? "crm" : "dashboard";
         const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
         const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
         const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
@@ -342,6 +342,78 @@ export default {
       const fields = screenKey ? await env.DB.prepare(`SELECT field_key AS fieldKey, field_label AS fieldLabel, data_type AS dataType, required, options_json AS optionsJson, validation_json AS validationJson, display_order AS displayOrder
         FROM erp_module_field_definitions WHERE module_id = ? AND submodule_key = ? AND active = 1 ORDER BY display_order, field_label`).bind(module.id, screenKey).all() : { results: [] };
       return json({ module, screens: screens.results ?? [], fields: fields.results ?? [] }, 200, cors);
+    }
+
+    const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
+    if (moduleRecordsMatch) {
+      const tenantId = moduleRecordsMatch[1];
+      const recordId = moduleRecordsMatch[2];
+      const validateRecordData = async (moduleKey: string, screenKey: string, data: unknown): Promise<string | null> => {
+        if (!data || typeof data !== "object" || Array.isArray(data)) return "Record data must be an object";
+        const module = await env.DB.prepare("SELECT id FROM erp_module_definitions WHERE module_key = ? AND active = 1").bind(moduleKey).first<{id:string}>();
+        if (!module) return "Module not found";
+        const definitions = await env.DB.prepare("SELECT field_key, field_label, required, data_type FROM erp_module_field_definitions WHERE module_id = ? AND submodule_key = ? AND active = 1").bind(module.id, screenKey).all<{field_key:string;field_label:string;required:number;data_type:string}>();
+        if (!definitions.results?.length) return "Screen not found";
+        const values = data as Record<string, unknown>;
+        const allowed = new Set(definitions.results.map(field => field.field_key));
+        for (const key of Object.keys(values)) if (!allowed.has(key)) return `Unknown field: ${key}`;
+        for (const field of definitions.results) {
+          const value = values[field.field_key];
+          if (field.required === 1 && (value === undefined || value === null || value === "")) return `${field.field_label} is required`;
+          if (value !== undefined && value !== null && value !== "") {
+            if (["number", "decimal"].includes(field.data_type) && (typeof value !== "number" || !Number.isFinite(value))) return `${field.field_label} must be numeric`;
+            if (field.data_type === "boolean" && typeof value !== "boolean") return `${field.field_label} must be true or false`;
+            if (["text", "textarea", "email", "tel", "url", "date", "datetime", "select", "multiselect"].includes(field.data_type) && typeof value !== "string" && !Array.isArray(value)) return `${field.field_label} has an invalid value`;
+          }
+        }
+        return null;
+      };
+      if (request.method === "GET" && !recordId) {
+        const moduleKey = (url.searchParams.get("module") || "").trim();
+        const screenKey = (url.searchParams.get("screen") || "").trim();
+        if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
+        const rows = await env.DB.prepare(`SELECT id, record_code AS recordCode, record_data_json AS dataJson, status, remarks, created_at AS createdAt, updated_at AS updatedAt
+          FROM erp_module_records WHERE tenant_id = ? AND module_key = ? AND submodule_key = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`).bind(tenantId, moduleKey, screenKey).all();
+        const records = (rows.results ?? []).map((row: Record<string, unknown>) => ({ ...row, data: (() => { try { return JSON.parse(String(row.dataJson || "{}")); } catch { return {}; } })() }));
+        return json({ records }, 200, cors);
+      }
+      if (request.method === "POST" && !recordId) {
+        let body: { moduleKey?:string; screenKey?:string; data?:unknown; recordCode?:string; remarks?:string };
+        try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+        const moduleKey = body.moduleKey?.trim() || ""; const screenKey = body.screenKey?.trim() || "";
+        if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
+        const validationError = await validateRecordData(moduleKey, screenKey, body.data);
+        if (validationError) return json({ error: validationError }, 400, cors);
+        const id = crypto.randomUUID();
+        try {
+          await env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(id, tenantId, moduleKey, screenKey, body.recordCode?.trim() || null, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub).run();
+        } catch { return json({ error: "Unable to create record. Check duplicate code and field values." }, 409, cors); }
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey})).run();
+        return json({ created: true, id }, 201, cors);
+      }
+      if (recordId && request.method === "PUT") {
+        let body: { data?:unknown; recordCode?:string; remarks?:string; status?:string };
+        try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+        const existing = await env.DB.prepare("SELECT module_key AS moduleKey, submodule_key AS screenKey FROM erp_module_records WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL").bind(recordId, tenantId).first<{moduleKey:string;screenKey:string}>();
+        if (!existing) return json({ error: "Record not found" }, 404, cors);
+        const validationError = await validateRecordData(existing.moduleKey, existing.screenKey, body.data);
+        if (validationError) return json({ error: validationError }, 400, cors);
+        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, record_code = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
+          .bind(JSON.stringify(body.data), body.recordCode?.trim() || null, body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.updated", "erp_module_record", recordId, JSON.stringify({moduleKey:existing.moduleKey,screenKey:existing.screenKey})).run();
+        return json({ updated: true, id: recordId }, 200, cors);
+      }
+      if (recordId && request.method === "DELETE") {
+        const result = await env.DB.prepare("UPDATE erp_module_records SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL").bind(auth.claims.sub, recordId, tenantId).run();
+        if (!result.meta.changes) return json({ error: "Record not found" }, 404, cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.deleted", "erp_module_record", recordId, "{}").run();
+        return json({ deleted: true, id: recordId }, 200, cors);
+      }
+      return json({ error: "Method not allowed" }, 405, cors);
     }
 
     const departmentMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/departments$/i);
