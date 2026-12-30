@@ -441,7 +441,7 @@ export default {
         const validationError = await validateRecordData(moduleKey, screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
         // Module records receive their permanent code on the server; client-supplied codes are ignored.
-        const entityKey = screenKey.toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^([^a-z])/, "_$1");
+        const entityKey = (moduleKey + "_" + screenKey).toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^([^a-z])/, "e_$1").padEnd(2, "_");
         // Every catalogue screen is code-enabled by default. An administrator can
         // subsequently customize or disable its setting in Universal Code Generation.
         await env.DB.prepare(`INSERT INTO code_generation_settings
