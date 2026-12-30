@@ -3,7 +3,7 @@ import type { User } from "firebase/auth";
 
 type Setting = { entity_key:string; module_key:string; label:string; enabled:number; prefix:string; suffix:string; module_prefix:string; company_prefix:string; branch_prefix:string; include_year:string; date_format:string; separator:string; padding:number; reset_frequency:string; custom_pattern:string|null; allow_manual_override:number };
 const API=(import.meta.env.VITE_API_BASE_URL||"").replace(/\/$/,"");
-const groups: Array<[string,string,string[]]> = [
+const groups: Array<[string,string,string]> = [
  ["Business & Organization","business","company,branch,department,division,business_unit,financial_year,accounting_period"],
  ["Masters","masters","category,subcategory,group,type,brand,model,unit,tax,currency,country,state,city,payment_terms,credit_terms,warehouse,location"],
  ["CRM & Sales","crm_sales","customer,lead,contact,enquiry,quotation,sales_order,proforma_invoice,sales_invoice,delivery_challan,sales_return,credit_note,customer_receipt"],
