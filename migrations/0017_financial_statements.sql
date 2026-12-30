@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS idx_finance_journal_tenant_date_accounts ON finance_journal_entries(tenant_id,entry_date,debit_account_id,credit_account_id);
