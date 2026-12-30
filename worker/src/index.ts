@@ -317,12 +317,66 @@ export default {
       if (!membership) return json({ error: "Active company membership required" }, 403, cors);
       if (!["owner", "admin"].includes(membership.role)) {
         const tail = url.pathname.slice(scopedTenantMatch[0].length);
-        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : "dashboard";
+        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") ? "procurement" : "dashboard";
         const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
         const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
         const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
         if (!(permission ? permission.allowed === 1 : defaults)) return json({ error: "Your role does not have permission for this action", module, action }, 403, cors);
       }
+    }
+
+    const employeeCollectionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees$/i);
+    if (employeeCollectionMatch) {
+      const tenantId = employeeCollectionMatch[1];
+      if (request.method === "GET") {
+        const rows = await env.DB.prepare("SELECT e.id, e.employee_code AS employeeCode, e.full_name AS fullName, e.email, e.phone, e.department, e.designation, e.branch_id AS branchId, b.name AS branchName, e.joining_date AS joiningDate, e.status, e.created_at AS createdAt FROM employees e LEFT JOIN branches b ON b.id = e.branch_id WHERE e.tenant_id = ? ORDER BY e.full_name").bind(tenantId).all();
+        const branches = await env.DB.prepare("SELECT id, name, code FROM branches WHERE tenant_id = ? AND status = 'active' ORDER BY name").bind(tenantId).all();
+        return json({ employees: rows.results ?? [], branches: branches.results ?? [] }, 200, cors);
+      }
+      if (request.method === "POST") {
+        let body: { employeeCode?: string; fullName?: string; email?: string; phone?: string; department?: string; designation?: string; branchId?: string; joiningDate?: string };
+        try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+        const employeeCode = body.employeeCode?.trim().toUpperCase() ?? "";
+        const fullName = body.fullName?.trim() ?? "";
+        if (!/^[A-Z0-9_-]{2,24}$/.test(employeeCode) || fullName.length < 2 || fullName.length > 120) return json({ error: "Provide a valid employee code and full name" }, 400, cors);
+        if (body.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.email.trim())) return json({ error: "Provide a valid employee email" }, 400, cors);
+        if (body.branchId) {
+          const branch = await env.DB.prepare("SELECT id FROM branches WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(body.branchId, tenantId).first();
+          if (!branch) return json({ error: "Selected branch does not belong to this company or is inactive" }, 400, cors);
+        }
+        const id = crypto.randomUUID();
+        try {
+          await env.DB.prepare("INSERT INTO employees (id, tenant_id, employee_code, full_name, email, phone, department, designation, branch_id, joining_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, tenantId, employeeCode, fullName, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId || null, body.joiningDate || null, auth.claims.sub).run();
+        } catch { return json({ error: "Employee could not be saved. Check duplicate employee code and required fields." }, 409, cors); }
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.created", "employee", id, JSON.stringify({ employeeCode, fullName })).run();
+        return json({ created: true, id }, 201, cors);
+      }
+      return json({ error: "Method not allowed" }, 405, cors);
+    }
+    const employeeMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees\/([a-f0-9-]+)$/i);
+    if (employeeMatch) {
+      const tenantId = employeeMatch[1]; const employeeId = employeeMatch[2];
+      const existing = await env.DB.prepare("SELECT id FROM employees WHERE id = ? AND tenant_id = ?").bind(employeeId, tenantId).first();
+      if (!existing) return json({ error: "Employee not found" }, 404, cors);
+      if (request.method === "PATCH") {
+        let body: { fullName?: string; email?: string; phone?: string; department?: string; designation?: string; branchId?: string | null; joiningDate?: string; status?: string };
+        try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+        if (body.fullName !== undefined && (body.fullName.trim().length < 2 || body.fullName.trim().length > 120)) return json({ error: "Employee name must be 2-120 characters" }, 400, cors);
+        if (body.status !== undefined && !["active", "inactive"].includes(body.status)) return json({ error: "Status must be active or inactive" }, 400, cors);
+        if (body.branchId) {
+          const branch = await env.DB.prepare("SELECT id FROM branches WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(body.branchId, tenantId).first();
+          if (!branch) return json({ error: "Selected branch does not belong to this company or is inactive" }, 400, cors);
+        }
+        await env.DB.prepare("UPDATE employees SET full_name = COALESCE(?, full_name), email = COALESCE(?, email), phone = COALESCE(?, phone), department = COALESCE(?, department), designation = COALESCE(?, designation), branch_id = CASE WHEN ? = 1 THEN ? ELSE branch_id END, joining_date = COALESCE(?, joining_date), status = COALESCE(?, status), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?").bind(body.fullName?.trim() || null, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId !== undefined ? 1 : 0, body.branchId || null, body.joiningDate || null, body.status || null, employeeId, tenantId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.updated", "employee", employeeId, JSON.stringify(body)).run();
+        return json({ updated: true }, 200, cors);
+      }
+      if (request.method === "DELETE") {
+        await env.DB.prepare("UPDATE employees SET status = 'inactive', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?").bind(employeeId, tenantId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.deactivated", "employee", employeeId, "{}").run();
+        return json({ deactivated: true }, 200, cors);
+      }
+      return json({ error: "Method not allowed" }, 405, cors);
     }
 
     const auditMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/audit-logs$/i);
