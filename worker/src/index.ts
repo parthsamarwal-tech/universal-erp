@@ -370,6 +370,36 @@ export default {
       return json({ error: "Method not allowed" }, 405, cors);
     }
 
+    const departmentMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/departments$/i);
+    if (departmentMatch) {
+      const tenantId = departmentMatch[1];
+      if (request.method === "GET") { const rows = await env.DB.prepare("SELECT id, name, code, status FROM departments WHERE tenant_id = ? ORDER BY name").bind(tenantId).all(); return json({ departments: rows.results ?? [] }, 200, cors); }
+      if (request.method === "POST") {
+        let body: {name?:string;code?:string}; try { body = await request.json() as typeof body; } catch { return json({error:"Invalid JSON body"},400,cors); }
+        const name=body.name?.trim()??""; const code=body.code?.trim().toUpperCase()??"";
+        if(name.length<2||name.length>80||!/^[A-Z0-9_-]{2,16}$/.test(code)) return json({error:"Enter a department name and valid code"},400,cors);
+        const id=crypto.randomUUID(); try { await env.DB.prepare("INSERT INTO departments (id,tenant_id,name,code,created_by) VALUES (?,?,?,?,?)").bind(id,tenantId,name,code,auth.claims.sub).run(); } catch { return json({error:"Department name or code already exists"},409,cors); }
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"department.created","department",id,JSON.stringify({name,code})).run();
+        return json({created:true,id},201,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+    const designationMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/designations$/i);
+    if (designationMatch) {
+      const tenantId=designationMatch[1];
+      if(request.method==="GET"){const rows=await env.DB.prepare("SELECT d.id,d.name,d.code,d.department_id AS departmentId,p.name AS departmentName,d.status FROM designations d LEFT JOIN departments p ON p.id=d.department_id WHERE d.tenant_id=? ORDER BY d.name").bind(tenantId).all();return json({designations:rows.results??[]},200,cors);}
+      if(request.method==="POST"){
+        let body:{name?:string;code?:string;departmentId?:string};try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        const name=body.name?.trim()??"";const code=body.code?.trim().toUpperCase()??"";
+        if(name.length<2||name.length>80||!/^[A-Z0-9_-]{2,16}$/.test(code))return json({error:"Enter a designation name and valid code"},400,cors);
+        if(body.departmentId){const d=await env.DB.prepare("SELECT id FROM departments WHERE id=? AND tenant_id=? AND status='active'").bind(body.departmentId,tenantId).first();if(!d)return json({error:"Selected department is not active in this company"},400,cors);}
+        const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO designations (id,tenant_id,department_id,name,code,created_by) VALUES (?,?,?,?,?,?)").bind(id,tenantId,body.departmentId||null,name,code,auth.claims.sub).run();}catch{return json({error:"Designation name or code already exists"},409,cors);}
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"designation.created","designation",id,JSON.stringify({name,code})).run();
+        return json({created:true,id},201,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+
     const employeeCollectionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees$/i);
     if (employeeCollectionMatch) {
       const tenantId = employeeCollectionMatch[1];
