@@ -342,7 +342,7 @@ function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:str
     }
 
 
-    const codeSettingsMatch=url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/code-generation\\/settings$/i);
+    const codeSettingsMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/code-generation\/settings$/i);
     if(codeSettingsMatch && request.method==="GET"){
       const rows=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? ORDER BY module_key,entity_key").bind(codeSettingsMatch[1]).all<CodeSetting>();
       return json({settings:rows.results??[]},200,cors);
@@ -365,7 +365,7 @@ function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:str
       if(statements.length)await env.DB.batch(statements);
       return json({updated:true,count:body.settings.length},200,cors);
     }
-    const codeGenerateMatch=url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/code-generation\\/([a-z][a-z0-9_]{1,79})\\/generate$/i);
+    const codeGenerateMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/code-generation\/([a-z][a-z0-9_]{1,79})\/generate$/i);
     if(codeGenerateMatch && request.method==="POST"){
       let body:{branchId?:string};try{body=await request.json() as {branchId?:string};}catch{return json({error:"Invalid JSON body"},400,cors);}
       const tenantId=codeGenerateMatch[1],entity=codeGenerateMatch[2],setting=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?").bind(tenantId,entity).first<CodeSetting>();
