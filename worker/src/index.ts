@@ -309,7 +309,7 @@ export default {
       const tenantId = permissionMatch[1];
       const member = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
       if (!member || !["owner", "admin"].includes(member.role)) return json({ error: "Only company owners and admins can manage role permissions" }, 403, cors);
-      const modules = ["dashboard", "branches", "users", "audit", "finance", "hr", "crm", "inventory", "procurement"];
+      const modules = ["dashboard", "branches", "users", "audit", "modules", "finance", "hr", "crm", "inventory", "procurement"];
       const actions = ["read", "create", "update", "delete"];
       if (request.method === "GET") {
         const rows = await env.DB.prepare("SELECT role, module, action, allowed FROM role_permissions WHERE tenant_id = ?").bind(tenantId).all<{ role: string; module: string; action: string; allowed: number }>();
@@ -318,7 +318,7 @@ export default {
           permissions[role] = {};
           for (const module of modules) permissions[role][module] = actions.filter(action => {
             const stored = (rows.results ?? []).find(row => row.role === role && row.module === module && row.action === action);
-            return stored ? stored.allowed === 1 : (role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (role === "viewer" && action === "read" && module === "dashboard");
+            return stored ? stored.allowed === 1 : (role === "manager" && action === "read" && ["dashboard", "branches", "modules", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (role === "viewer" && action === "read" && module === "dashboard");
           });
         }
         return json({ modules, actions, permissions }, 200, cors);
@@ -351,7 +351,7 @@ export default {
         const module = tail.startsWith("module-records") || tail.startsWith("module-catalog") ? "modules" : tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") || tail.startsWith("payroll") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") || tail.startsWith("purchase") ? "procurement" : tail.startsWith("sales") ? "crm" : "dashboard";
         const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
         const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
-        const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
+        const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "modules", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
         if (!(permission ? permission.allowed === 1 : defaults)) return json({ error: "Your role does not have permission for this action", module, action }, 403, cors);
       }
     }
@@ -417,6 +417,10 @@ export default {
     const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
     if (moduleRecordsMatch) {
       const tenantId = moduleRecordsMatch[1];
+      if (request.method !== "GET" && !isSuperAdmin) {
+        const writer = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
+        if (!writer || !["owner", "admin"].includes(writer.role)) return json({ error: "Only company owners and admins can create, update, or delete module records" }, 403, cors);
+      }
       const recordId = moduleRecordsMatch[2];
       const validateRecordData = async (moduleKey: string, screenKey: string, data: unknown): Promise<string | null> => {
         if (!data || typeof data !== "object" || Array.isArray(data)) return "Record data must be an object";
