@@ -1298,6 +1298,8 @@ export default {
     const memberBranchesMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)\/branches$/i);
     if (memberBranchesMatch && request.method === "GET") {
       const tenantId = memberBranchesMatch[1]; const uid = memberBranchesMatch[2];
+      const branchAdmin = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
+      if (!branchAdmin || !["owner", "admin"].includes(branchAdmin.role)) return json({ error: "Only company Owner or Admin can view branch assignments" }, 403, cors);
       const member = await env.DB.prepare("SELECT uid FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, uid).first();
       if (!member) return json({ error: "Active company user not found" }, 404, cors);
       const rows = await env.DB.prepare("SELECT b.id, b.name, b.code FROM branch_members bm JOIN branches b ON b.id = bm.branch_id WHERE bm.tenant_id = ? AND bm.uid = ? AND b.status = 'active' ORDER BY b.name").bind(tenantId, uid).all();
@@ -1305,6 +1307,8 @@ export default {
     }
     if (memberBranchesMatch && request.method === "PUT") {
       const tenantId = memberBranchesMatch[1]; const uid = memberBranchesMatch[2];
+      const branchAdmin = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
+      if (!branchAdmin || !["owner", "admin"].includes(branchAdmin.role)) return json({ error: "Only company Owner or Admin can change branch assignments" }, 403, cors);
       let body: { branchIds?: string[] };
       try { body = await request.json() as { branchIds?: string[] }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
       if (!Array.isArray(body.branchIds) || body.branchIds.length > 500 || body.branchIds.some(id => typeof id !== "string")) return json({ error: "branchIds must be an array of branch IDs" }, 400, cors);

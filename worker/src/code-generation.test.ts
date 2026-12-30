@@ -48,3 +48,12 @@ test("server allocator uses an atomic D1 upsert and persists reservation with re
   assert.match(worker, /INSERT INTO generated_codes[\s\S]*?record_id,status,reserved_by,assigned_at/);
   assert.match(worker, /prepareGeneratedCode\(/);
 });
+
+
+test("branch assignment reads and writes are restricted to company owners and admins", () => {
+  const worker = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const route = worker.slice(worker.indexOf("const memberBranchesMatch"), worker.indexOf("const memberRoleMatch"));
+  assert.equal((route.match(/Only company Owner or Admin can/g) ?? []).length, 2);
+  assert.match(route, /if \(!branchAdmin \|\| !\["owner", "admin"\]\.includes\(branchAdmin\.role\)\) return json\(\{ error: "Only company Owner or Admin can view branch assignments" \}, 403/);
+  assert.match(route, /if \(!branchAdmin \|\| !\["owner", "admin"\]\.includes\(branchAdmin\.role\)\) return json\(\{ error: "Only company Owner or Admin can change branch assignments" \}, 403/);
+});
