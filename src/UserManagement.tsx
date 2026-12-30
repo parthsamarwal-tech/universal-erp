@@ -32,10 +32,10 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
 
   async function refresh() {
     const data = await call<{ users: Member[]; invitations: Invitation[] }>(user, `/api/admin/tenants/${tenantId}/users`);
-    setMembers(data.users); setInvitations(data.invitations);
+    setMembers(Array.isArray(data.users)?data.users:[]); setInvitations(Array.isArray(data.invitations)?data.invitations:[]);
     setPermissionData(await call<PermissionData>(user, `/api/admin/tenants/${tenantId}/permissions`));
     const branchData = await call<{ branches: Branch[] }>(user, `/api/admin/tenants/${tenantId}/branches`);
-    setBranches(branchData.branches);
+    setBranches(Array.isArray(branchData.branches)?branchData.branches:[]);
     const assignments = await Promise.all(data.users.map(async member => {
       const result = await call<{ branchIds: string[] }>(user, `/api/admin/tenants/${tenantId}/users/${member.uid}/branches`);
       return [member.uid, result.branchIds] as const;
