@@ -107,8 +107,9 @@ export default function App() {
 
   const loadTenants = useCallback(async (current: User) => {
     const result = await api<{ tenants: Tenant[] }>(current, "/api/admin/tenants");
-    setTenants(result.tenants);
-    setSelected(previous => result.tenants.some(tenant => tenant.id === previous) ? previous : (result.tenants[0]?.id || ""));
+    const tenantList = Array.isArray(result?.tenants) ? result.tenants : [];
+    setTenants(tenantList);
+    setSelected(previous => tenantList.some(tenant => tenant.id === previous) ? previous : (tenantList[0]?.id || ""));
   }, []);
 
   const loadSession = useCallback(async (current: User) => {
@@ -121,9 +122,10 @@ export default function App() {
       if (session.globalRole === "super_admin") { setCompanyRole(""); await loadTenants(current); }
       else {
         const membership = await api<{ tenants: Tenant[] }>(current, "/api/my/tenants");
-        setTenants(membership.tenants);
-        setCompanyRole(membership.tenants[0]?.membership_role || "");
-        setSelected(membership.tenants[0]?.id || "");
+        const tenantList = Array.isArray(membership?.tenants) ? membership.tenants : [];
+        setTenants(tenantList);
+        setCompanyRole(tenantList[0]?.membership_role || "");
+        setSelected(tenantList[0]?.id || "");
       }
     } catch (error) {
       setApiStatus("API setup required");
@@ -139,14 +141,14 @@ export default function App() {
   useEffect(() => {
     if (!user || !selected || (role !== "super_admin" && !["owner", "admin"].includes(companyRole))) { setBranches([]); return; }
     void api<{ branches: Branch[] }>(user, `/api/admin/tenants/${selected}/branches`)
-      .then(result => setBranches(result.branches))
+      .then(result => setBranches(Array.isArray(result?.branches) ? result.branches : []))
       .catch(error => setNotice(error instanceof Error ? error.message : "Unable to load branches"));
   }, [user, selected, role, companyRole]);
 
   useEffect(() => {
     if (!user || !selected || (role !== "super_admin" && !["owner", "admin"].includes(companyRole))) { setAuditLogs([]); return; }
     void api<{ logs: AuditLog[] }>(user, `/api/admin/tenants/${selected}/audit-logs`)
-      .then(result => setAuditLogs(result.logs))
+      .then(result => setAuditLogs(Array.isArray(result?.logs) ? result.logs : []))
       .catch(error => setNotice(error instanceof Error ? error.message : "Unable to load audit log"));
   }, [user, selected, role, companyRole, branches.length]);
 
@@ -201,7 +203,7 @@ export default function App() {
     try {
       await api(user, `/api/admin/tenants/${selected}/branches`, { method: "POST", body: JSON.stringify({ name: branchName, code: branchCode, address: branchAddress }) });
       const result = await api<{ branches: Branch[] }>(user, `/api/admin/tenants/${selected}/branches`);
-      setBranches(result.branches); setBranchName(""); setBranchCode(""); setBranchAddress(""); setNotice("Branch created successfully.");
+      setBranches(Array.isArray(result?.branches) ? result.branches : []); setBranchName(""); setBranchCode(""); setBranchAddress(""); setNotice("Branch created successfully.");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Branch creation failed"); }
     finally { setBusy(false); }
   }
