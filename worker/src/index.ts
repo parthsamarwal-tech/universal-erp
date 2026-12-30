@@ -534,6 +534,39 @@ export default {
       return json({error:"Method not allowed"},405,cors);
     }
 
+    const crmMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/crm(?:\/(leads|activities)(?:\/([a-f0-9-]+))?)?$/i);
+    if(crmMatch){
+      const tenantId=crmMatch[1],resource=crmMatch[2]||"overview",recordId=crmMatch[3];
+      if(resource==="overview"&&request.method==="GET"){
+        const [leads,activities]=await Promise.all([
+          env.DB.prepare("SELECT id,title,company_name AS companyName,contact_name AS contactName,email,phone,source,stage,value_paise AS valuePaise,next_follow_up AS nextFollowUp,notes,created_at AS createdAt FROM crm_leads WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(tenantId).all(),
+          env.DB.prepare("SELECT a.id,a.lead_id AS leadId,l.title AS leadTitle,a.activity_type AS activityType,a.subject,a.activity_date AS activityDate,a.notes FROM crm_activities a JOIN crm_leads l ON l.id=a.lead_id AND l.tenant_id=a.tenant_id WHERE a.tenant_id=? ORDER BY a.activity_date DESC LIMIT 200").bind(tenantId).all()
+        ]);return json({leads:leads.results??[],activities:activities.results??[]},200,cors);
+      }
+      if(resource==="leads"&&request.method==="POST"){
+        let b:{title?:string;companyName?:string;contactName?:string;email?:string;phone?:string;source?:string;valuePaise?:number;nextFollowUp?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+        const title=b.title?.trim()||"",contact=b.contactName?.trim()||"",source=b.source||"other",value=b.valuePaise??0;
+        if(title.length<2||title.length>180||!contact||contact.length>120||!["website","referral","social","campaign","cold_call","other"].includes(source)||!Number.isSafeInteger(value)||value<0||(b.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email)))return json({error:"Valid opportunity, contact, source and value required"},400,cors);
+        if(b.nextFollowUp&&!/^\d{4}-\d{2}-\d{2}$/.test(b.nextFollowUp))return json({error:"Invalid follow-up date"},400,cors);
+        const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO crm_leads (id,tenant_id,title,company_name,contact_name,email,phone,source,value_paise,next_follow_up,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,title,b.companyName?.trim()||null,contact,b.email?.trim()||null,b.phone?.trim()||null,source,value,b.nextFollowUp||null,b.notes?.trim()||null,auth.claims.sub).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.lead.created","crm_lead",id,JSON.stringify({title,source,valuePaise:value})).run();return json({created:true,id},201,cors);
+      }
+      if(resource==="leads"&&recordId&&request.method==="PATCH"){
+        let b:{stage?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+        if(!["new","qualified","proposal","negotiation","won","lost"].includes(b.stage||""))return json({error:"Invalid lead stage"},400,cors);
+        const result=await env.DB.prepare("UPDATE crm_leads SET stage=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?").bind(b.stage,recordId,tenantId).run();if(!result.meta.changes)return json({error:"Lead not found"},404,cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.lead.stage.updated","crm_lead",recordId,JSON.stringify({stage:b.stage})).run();return json({updated:true},200,cors);
+      }
+      if(resource==="activities"&&request.method==="POST"){
+        let b:{leadId?:string;activityType?:string;subject?:string;activityDate?:string;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+        if(!b.leadId||!["call","email","meeting","note","task"].includes(b.activityType||"")||!b.subject?.trim()||b.subject.length>180||!/^\d{4}-\d{2}-\d{2}$/.test(b.activityDate||""))return json({error:"Valid lead, activity, subject and date required"},400,cors);
+        const lead=await env.DB.prepare("SELECT id FROM crm_leads WHERE id=? AND tenant_id=?").bind(b.leadId,tenantId).first();if(!lead)return json({error:"Lead not found in this company"},404,cors);
+        const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO crm_activities (id,tenant_id,lead_id,activity_type,subject,activity_date,notes,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,b.leadId,b.activityType,b.subject.trim(),b.activityDate,b.notes?.trim()||null,auth.claims.sub).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.activity.created","crm_activity",id,JSON.stringify({leadId:b.leadId,type:b.activityType})).run();return json({created:true,id},201,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+
     const inventoryMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/inventory(?:\/(categories|warehouses|products|movements))?$/i);
     if(inventoryMatch){
       const tenantId=inventoryMatch[1],resource=inventoryMatch[2]||"overview";
