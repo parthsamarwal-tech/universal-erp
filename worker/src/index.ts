@@ -154,6 +154,7 @@ export default {
     };
     if (!originAllowed) return json({ error: "Origin not allowed" }, 403, cors);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    try {
     const url = new URL(request.url);
     if (url.pathname === "/health" && request.method === "GET") return json({ ok: true, service: "universal-erp-api" }, 200, cors);
     const gmailCallbackUrl = "https://universal-erp-api.parthsamarwal.workers.dev/api/integrations/gmail/callback";
@@ -620,7 +621,7 @@ export default {
       }
       if(financeResource==="ageing"&&request.method==="GET"){
         const asOf=url.searchParams.get("asOf")||new Date().toISOString().slice(0,10);
-        if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(asOf))return json({error:"Valid as-of date required"},400,cors);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(asOf))return json({error:"Valid as-of date required"},400,cors);
         const r=await env.DB.prepare("SELECT id,invoice_type AS invoiceType,invoice_number AS invoiceNumber,party_name AS partyName,invoice_date AS invoiceDate,due_date AS dueDate,total_paise AS totalPaise,paid_paise AS paidPaise,(total_paise-paid_paise) AS outstandingPaise,CAST(julianday(?) - julianday(COALESCE(due_date,invoice_date)) AS INTEGER) AS overdueDays FROM business_invoices WHERE tenant_id=? AND status<>'cancelled' AND total_paise>paid_paise ORDER BY dueDate,invoiceDate").bind(asOf,tenantId).all();
         const rows=(r.results??[]) as Array<{id:string;invoiceType:string;invoiceNumber:string;partyName:string;invoiceDate:string;dueDate:string|null;totalPaise:number;paidPaise:number;outstandingPaise:number;overdueDays:number}>;
         const buckets={current:0,days1to30:0,days31to60:0,days61to90:0,over90:0};
@@ -639,7 +640,7 @@ export default {
       }
       if(financeResource==="statements"&&request.method==="GET"){
         const asOf=url.searchParams.get("asOf")||new Date().toISOString().slice(0,10),from=url.searchParams.get("from")||asOf.slice(0,7)+"-01",to=url.searchParams.get("to")||asOf;
-        if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(asOf)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(from)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(to)||from>to||to>asOf)return json({error:"Valid reporting dates required; period end cannot exceed balance-sheet date"},400,cors);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(asOf)||!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to||to>asOf)return json({error:"Valid reporting dates required; period end cannot exceed balance-sheet date"},400,cors);
         const [trial,profit,position,cash]=await Promise.all([
           env.DB.prepare("SELECT a.id,a.code,a.name,a.account_type AS accountType,COALESCE(SUM(CASE WHEN j.debit_account_id=a.id THEN j.amount_paise ELSE 0 END),0) AS debitPaise,COALESCE(SUM(CASE WHEN j.credit_account_id=a.id THEN j.amount_paise ELSE 0 END),0) AS creditPaise,COALESCE(SUM(CASE WHEN j.debit_account_id=a.id THEN j.amount_paise WHEN j.credit_account_id=a.id THEN -j.amount_paise ELSE 0 END),0) AS netDebitPaise FROM finance_accounts a LEFT JOIN finance_journal_entries j ON j.tenant_id=a.tenant_id AND (j.debit_account_id=a.id OR j.credit_account_id=a.id) AND j.entry_date<=? WHERE a.tenant_id=? AND a.status='active' GROUP BY a.id ORDER BY a.code").bind(asOf,tenantId).all(),
           env.DB.prepare("SELECT a.account_type AS accountType,a.id,a.code,a.name,COALESCE(SUM(j.amount_paise),0) AS amountPaise FROM finance_accounts a JOIN finance_journal_entries j ON j.tenant_id=a.tenant_id AND (j.debit_account_id=a.id OR j.credit_account_id=a.id) AND j.entry_date BETWEEN ? AND ? WHERE a.tenant_id=? AND a.status='active' AND a.account_type IN ('income','expense') GROUP BY a.id ORDER BY a.code").bind(from,to,tenantId).all(),
@@ -700,7 +701,7 @@ export default {
     }
 
 
-    const gstMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/gst(?:\/(registration|hsn|reports))?$/i);
+    const gstMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/gst(?:\/(registration|hsn|notes|reports))?$/i);
     if(gstMatch){
       const tenantId=gstMatch[1],resource=gstMatch[2]||"reports";
       if(resource==="registration"){
@@ -1167,5 +1168,9 @@ export default {
     }
 
     return json({ error: "Not found" }, 404, cors);
+    } catch (error) {
+      console.error("Worker request failed", error);
+      return json({ error: "Internal server error" }, 500, cors);
+    }
   }
 };
