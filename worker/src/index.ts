@@ -417,6 +417,18 @@ export default {
     const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
     if (moduleRecordsMatch) {
       const tenantId = moduleRecordsMatch[1];
+      // Branch assignments constrain branch-owned module records for non-admin users.
+      // Company-wide records (branch_id IS NULL) remain visible within the tenant.
+      let assignedBranchIds: string[] | null = null;
+      if (!isSuperAdmin) {
+        const accessRole = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'")
+          .bind(tenantId, auth.claims.sub).first<{ role: string }>();
+        if (accessRole && !["owner", "admin"].includes(accessRole.role)) {
+          const assignments = await env.DB.prepare("SELECT branch_id FROM branch_members WHERE tenant_id = ? AND uid = ?")
+            .bind(tenantId, auth.claims.sub).all<{ branch_id: string }>();
+          assignedBranchIds = (assignments.results ?? []).map(row => row.branch_id);
+        }
+      }
       if (request.method !== "GET" && !isSuperAdmin) {
         const writer = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
         if (!writer || !["owner", "admin"].includes(writer.role)) return json({ error: "Only company owners and admins can create, update, or delete module records" }, 403, cors);
@@ -446,8 +458,12 @@ export default {
         const moduleKey = (url.searchParams.get("module") || "").trim();
         const screenKey = (url.searchParams.get("screen") || "").trim();
         if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
+        const branchClause = assignedBranchIds === null ? "" : assignedBranchIds.length
+          ? ` AND (branch_id IS NULL OR branch_id IN (${assignedBranchIds.map(() => "?").join(",")}))`
+          : " AND branch_id IS NULL";
         const rows = await env.DB.prepare(`SELECT id, branch_id AS branchId, record_code AS recordCode, record_data_json AS dataJson, status, remarks, created_at AS createdAt, updated_at AS updatedAt
-          FROM erp_module_records WHERE tenant_id = ? AND module_key = ? AND submodule_key = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`).bind(tenantId, moduleKey, screenKey).all();
+          FROM erp_module_records WHERE tenant_id = ? AND module_key = ? AND submodule_key = ? AND deleted_at IS NULL${branchClause} ORDER BY updated_at DESC LIMIT 200`)
+          .bind(tenantId, moduleKey, screenKey, ...(assignedBranchIds ?? [])).all();
         const records = (rows.results ?? []).map((row: Record<string, unknown>) => ({ ...row, data: (() => { try { return JSON.parse(String(row.dataJson || "{}")); } catch { return {}; } })() }));
         return json({ records }, 200, cors);
       }
