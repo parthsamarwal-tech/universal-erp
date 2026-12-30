@@ -479,7 +479,7 @@ export default {
     }
 
 
-    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements))?$/i);
+    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements|ageing|ledger))?$/i);
     if(financeMatch){
       const tenantId=financeMatch[1],financeResource=financeMatch[2]||"overview";
       if(financeResource==="cost-centres"){
@@ -489,6 +489,25 @@ export default {
       if(financeResource==="budgets"){
         if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
         if(request.method==="POST"){let b:{period?:string;accountId?:string;budgetPaise?:number;costCentreId?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period||"")||!b.accountId||!Number.isSafeInteger(b.budgetPaise)||b.budgetPaise!<0)return json({error:"Valid month, account and non-negative budget required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||!["income","expense"].includes(account.account_type))return json({error:"Budget account must be income or expense"},400,cors);if(b.costCentreId){const c=await env.DB.prepare("SELECT id FROM finance_cost_centres WHERE id=? AND tenant_id=? AND status='active'").bind(b.costCentreId,tenantId).first();if(!c)return json({error:"Cost centre not found"},404,cors);}const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO finance_budgets (id,tenant_id,period,account_id,budget_paise,cost_centre_id,notes,created_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,period,account_id,cost_centre_id) DO UPDATE SET budget_paise=excluded.budget_paise,notes=excluded.notes").bind(id,tenantId,b.period,b.accountId,b.budgetPaise,b.costCentreId||null,b.notes?.trim()||null,auth.claims.sub).run();}catch{return json({error:"Budget could not be saved"},409,cors);}return json({saved:true},200,cors);}
+      }
+      if(financeResource==="ageing"&&request.method==="GET"){
+        const asOf=url.searchParams.get("asOf")||new Date().toISOString().slice(0,10);
+        if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(asOf))return json({error:"Valid as-of date required"},400,cors);
+        const r=await env.DB.prepare("SELECT id,invoice_type AS invoiceType,invoice_number AS invoiceNumber,party_name AS partyName,invoice_date AS invoiceDate,due_date AS dueDate,total_paise AS totalPaise,paid_paise AS paidPaise,(total_paise-paid_paise) AS outstandingPaise,CAST(julianday(?) - julianday(COALESCE(due_date,invoice_date)) AS INTEGER) AS overdueDays FROM business_invoices WHERE tenant_id=? AND status<>'cancelled' AND total_paise>paid_paise ORDER BY dueDate,invoiceDate").bind(asOf,tenantId).all();
+        const rows=(r.results??[]) as Array<{id:string;invoiceType:string;invoiceNumber:string;partyName:string;invoiceDate:string;dueDate:string|null;totalPaise:number;paidPaise:number;outstandingPaise:number;overdueDays:number}>;
+        const buckets={current:0,days1to30:0,days31to60:0,days61to90:0,over90:0};
+        for(const x of rows){const d=Math.max(0,x.overdueDays||0);if(d===0)buckets.current+=x.outstandingPaise;else if(d<=30)buckets.days1to30+=x.outstandingPaise;else if(d<=60)buckets.days31to60+=x.outstandingPaise;else if(d<=90)buckets.days61to90+=x.outstandingPaise;else buckets.over90+=x.outstandingPaise;}
+        return json({asOf,receivables:rows.filter(x=>x.invoiceType==="sales"),payables:rows.filter(x=>x.invoiceType==="purchase"),buckets},200,cors);
+      }
+      if(financeResource==="ledger"&&request.method==="GET"){
+        const accountId=url.searchParams.get("accountId")||"",from=url.searchParams.get("from")||"0001-01-01",to=url.searchParams.get("to")||new Date().toISOString().slice(0,10);
+        if(!accountId||!/^\\d{4}-\\d{2}-\\d{2}$/.test(from)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(to)||from>to)return json({error:"Account and valid date range required"},400,cors);
+        const account=await env.DB.prepare("SELECT id,code,name,account_type AS accountType,normal_balance AS normalBalance FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(accountId,tenantId).first<{id:string;code:string;name:string;accountType:string;normalBalance:string}>();
+        if(!account)return json({error:"Account not found"},404,cors);
+        const r=await env.DB.prepare("SELECT j.id,j.entry_date AS date,j.entry_type AS type,j.reference,j.memo,j.amount_paise AS amountPaise,CASE WHEN j.debit_account_id=? THEN 'debit' ELSE 'credit' END AS side,CASE WHEN j.debit_account_id=? THEN c.name ELSE d.name END AS contraAccount FROM finance_journal_entries j JOIN finance_accounts d ON d.id=j.debit_account_id AND d.tenant_id=j.tenant_id JOIN finance_accounts c ON c.id=j.credit_account_id AND c.tenant_id=j.tenant_id WHERE j.tenant_id=? AND (j.debit_account_id=? OR j.credit_account_id=?) AND j.entry_date BETWEEN ? AND ? ORDER BY j.entry_date,j.created_at").bind(accountId,accountId,tenantId,accountId,accountId,from,to).all();
+        const rows=(r.results??[]) as Array<{amountPaise:number;side:string}>;
+        const debit=rows.filter(x=>x.side==="debit").reduce((n,x)=>n+x.amountPaise,0),credit=rows.filter(x=>x.side==="credit").reduce((n,x)=>n+x.amountPaise,0);
+        return json({account,period:{from,to},openingBalancePaise:0,entries:r.results??[],debitPaise:debit,creditPaise:credit,closingMovementPaise:account.normalBalance==="debit"?debit-credit:credit-debit},200,cors);
       }
       if(financeResource==="statements"&&request.method==="GET"){
         const asOf=url.searchParams.get("asOf")||new Date().toISOString().slice(0,10),from=url.searchParams.get("from")||asOf.slice(0,7)+"-01",to=url.searchParams.get("to")||asOf;
