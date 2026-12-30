@@ -537,15 +537,17 @@ export default {
         return json({ departments: rows.results ?? [] }, 200, cors);
       }
       if (request.method === "POST") {
-        let body: { name?: string; code?: string };
+        let body: { name?: string };
         try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-        const name = body.name?.trim() ?? ""; const code = body.code?.trim().toUpperCase() ?? "";
-        if (name.length < 2 || name.length > 80 || !/^[A-Z0-9_-]{2,16}$/.test(code)) return json({ error: "Enter a department name and valid code (2-16 characters)" }, 400, cors);
+        const name = body.name?.trim() ?? "";
+        if (name.length < 2 || name.length > 80) return json({ error: "Enter a department name (2-80 characters)" }, 400, cors);
         const id = crypto.randomUUID();
-        try { await env.DB.prepare("INSERT INTO departments (id, tenant_id, name, code, created_by) VALUES (?, ?, ?, ?, ?)").bind(id, tenantId, name, code, auth.claims.sub).run(); }
-        catch { return json({ error: "Department name or code already exists in this company" }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "department.created", "department", id, JSON.stringify({ name, code })).run();
-        return json({ created: true, id }, 201, cors);
+        try {
+          const generated = await prepareGeneratedCode(env, tenantId, auth.claims.sub, "department", "hr", "Department", id);
+          await env.DB.batch([generated.reservation, env.DB.prepare("INSERT INTO departments (id, tenant_id, name, code, created_by) VALUES (?, ?, ?, ?, ?)").bind(id, tenantId, name, generated.code, auth.claims.sub)]);
+          await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "department.created", "department", id, JSON.stringify({ name, code: generated.code })).run();
+          return json({ created: true, id, code: generated.code }, 201, cors);
+        } catch (error) { if (error instanceof Error && error.message === "AUTO_CODE_DISABLED") return json({ error: "Department code generation is disabled" }, 409, cors); return json({ error: "Department name already exists or code allocation failed" }, 409, cors); }
       }
       return json({ error: "Method not allowed" }, 405, cors);
     }
@@ -557,19 +559,21 @@ export default {
         return json({ designations: rows.results ?? [] }, 200, cors);
       }
       if (request.method === "POST") {
-        let body: { name?: string; code?: string; departmentId?: string };
+        let body: { name?: string; departmentId?: string };
         try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-        const name = body.name?.trim() ?? ""; const code = body.code?.trim().toUpperCase() ?? "";
-        if (name.length < 2 || name.length > 80 || !/^[A-Z0-9_-]{2,16}$/.test(code)) return json({ error: "Enter a designation name and valid code (2-16 characters)" }, 400, cors);
+        const name = body.name?.trim() ?? "";
+        if (name.length < 2 || name.length > 80) return json({ error: "Enter a designation name (2-80 characters)" }, 400, cors);
         if (body.departmentId) {
           const department = await env.DB.prepare("SELECT id FROM departments WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(body.departmentId, tenantId).first();
           if (!department) return json({ error: "Selected department is not active in this company" }, 400, cors);
         }
         const id = crypto.randomUUID();
-        try { await env.DB.prepare("INSERT INTO designations (id, tenant_id, department_id, name, code, created_by) VALUES (?, ?, ?, ?, ?, ?)").bind(id, tenantId, body.departmentId || null, name, code, auth.claims.sub).run(); }
-        catch { return json({ error: "Designation name or code already exists in this company" }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "designation.created", "designation", id, JSON.stringify({ name, code, departmentId: body.departmentId || null })).run();
-        return json({ created: true, id }, 201, cors);
+        try {
+          const generated = await prepareGeneratedCode(env, tenantId, auth.claims.sub, "designation", "hr", "Designation", id);
+          await env.DB.batch([generated.reservation, env.DB.prepare("INSERT INTO designations (id, tenant_id, department_id, name, code, created_by) VALUES (?, ?, ?, ?, ?, ?)").bind(id, tenantId, body.departmentId || null, name, generated.code, auth.claims.sub)]);
+          await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "designation.created", "designation", id, JSON.stringify({ name, code: generated.code, departmentId: body.departmentId || null })).run();
+          return json({ created: true, id, code: generated.code }, 201, cors);
+        } catch (error) { if (error instanceof Error && error.message === "AUTO_CODE_DISABLED") return json({ error: "Designation code generation is disabled" }, 409, cors); return json({ error: "Designation name already exists or code allocation failed" }, 409, cors); }
       }
       return json({ error: "Method not allowed" }, 405, cors);
     }
@@ -880,10 +884,10 @@ export default {
           const r=await env.DB.prepare("SELECT n.id,n.invoice_id AS invoiceId,i.invoice_number AS invoiceNumber,i.party_name AS partyName,n.note_type AS noteType,n.note_number AS noteNumber,n.note_date AS noteDate,n.reason,n.taxable_paise AS taxablePaise,n.cgst_paise AS cgstPaise,n.sgst_paise AS sgstPaise,n.igst_paise AS igstPaise,n.total_paise AS totalPaise FROM gst_adjustment_notes n JOIN business_invoices i ON i.id=n.invoice_id AND i.tenant_id=n.tenant_id WHERE n.tenant_id=? ORDER BY n.note_date DESC LIMIT 300").bind(tenantId).all();return json({notes:r.results??[]},200,cors);
         }
         if(request.method==="POST"){
-          let b:{invoiceId?:string;noteType?:string;noteNumber?:string;noteDate?:string;reason?:string;taxablePaise?:number;cgstPaise?:number;sgstPaise?:number;igstPaise?:number};
+          let b:{invoiceId?:string;noteType?:string;noteDate?:string;reason?:string;taxablePaise?:number;cgstPaise?:number;sgstPaise?:number;igstPaise?:number};
           try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
           const taxable=b.taxablePaise??0,cgst=b.cgstPaise??0,sgst=b.sgstPaise??0,igst=b.igstPaise??0,total=taxable+cgst+sgst+igst;
-          if(!b.invoiceId||!["credit","debit"].includes(b.noteType||"")||!b.noteNumber?.trim()||!/^[0-9A-Za-z/-]{2,40}$/.test(b.noteNumber)||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(b.noteDate||"")||!b.reason?.trim()||b.reason.length>500||![taxable,cgst,sgst,igst].every(x=>Number.isSafeInteger(x)&&x>=0)||taxable<=0||total<=0)return json({error:"Valid invoice, note type/number/date, reason and non-negative tax amounts required"},400,cors);
+          if(!b.invoiceId||!["credit","debit"].includes(b.noteType||"")||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(b.noteDate||"")||!b.reason?.trim()||b.reason.length>500||![taxable,cgst,sgst,igst].every(x=>Number.isSafeInteger(x)&&x>=0)||taxable<=0||total<=0)return json({error:"Valid invoice, note type/date, reason and non-negative tax amounts required"},400,cors);
           const invoice=await env.DB.prepare("SELECT id,subtotal_paise AS subtotal,tax_paise AS tax,gst_type AS gstType FROM business_invoices WHERE id=? AND tenant_id=? AND status<>'cancelled'").bind(b.invoiceId,tenantId).first<{id:string;subtotal:number;tax:number;gstType:string}>();
           if(!invoice)return json({error:"Original invoice not found in this company"},404,cors);
           if(cgst+sgst+igst>taxable||((invoice.gstType==="intra")&&igst>0)||((invoice.gstType==="inter")&&(cgst+sgst)>0))return json({error:"GST components do not match the original invoice tax type"},400,cors);
@@ -891,10 +895,13 @@ export default {
             const previous=await env.DB.prepare("SELECT COALESCE(SUM(taxable_paise),0) AS taxable,COALESCE(SUM(total_paise),0) AS total FROM gst_adjustment_notes WHERE tenant_id=? AND invoice_id=? AND note_type='credit'").bind(tenantId,invoice.id).first<{taxable:number;total:number}>();
             if((previous?.taxable??0)+taxable>invoice.subtotal||(previous?.total??0)+total>invoice.subtotal+invoice.tax)return json({error:"Credit notes cannot exceed the original invoice value"},409,cors);
           }
-          const id=crypto.randomUUID();
-          try{await env.DB.prepare("INSERT INTO gst_adjustment_notes (id,tenant_id,invoice_id,note_type,note_number,note_date,reason,taxable_paise,cgst_paise,sgst_paise,igst_paise,total_paise,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,invoice.id,b.noteType,b.noteNumber.trim(),b.noteDate,b.reason.trim(),taxable,cgst,sgst,igst,total,auth.claims.sub).run();}catch{return json({error:"Duplicate note number or note could not be saved"},409,cors);}
-          await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"gst."+b.noteType+".note.created","gst_adjustment_note",id,JSON.stringify({invoiceId:invoice.id,noteNumber:b.noteNumber,totalPaise:total})).run();
-          return json({created:true,id,totalPaise:total},201,cors);
+          const id=crypto.randomUUID(),entityKey=b.noteType==="credit"?"gst_credit_note":"gst_debit_note";
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,entityKey,"gst",b.noteType==="credit"?"GST Credit Note":"GST Debit Note",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO gst_adjustment_notes (id,tenant_id,invoice_id,note_type,note_number,note_date,reason,taxable_paise,cgst_paise,sgst_paise,igst_paise,total_paise,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,invoice.id,b.noteType,generated.code,b.noteDate,b.reason.trim(),taxable,cgst,sgst,igst,total,auth.claims.sub)]);
+            await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"gst."+b.noteType+".note.created","gst_adjustment_note",id,JSON.stringify({invoiceId:invoice.id,noteNumber:generated.code,totalPaise:total})).run();
+            return json({created:true,id,noteNumber:generated.code,totalPaise:total},201,cors);
+          }catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"GST note code generation is disabled"},409,cors);return json({error:"GST adjustment note could not be saved; retry to allocate a new number"},409,cors);}
         }
       }
       if(resource==="hsn"){
@@ -1343,19 +1350,19 @@ export default {
 
     if (branchMatch && request.method === "POST") {
       const tenantId = branchMatch[1];
-      let body: { name?: string; code?: string; address?: string };
-      try { body = await request.json() as { name?: string; code?: string; address?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-      const name = body.name?.trim() ?? ""; const code = body.code?.trim().toUpperCase() ?? "";
-      if (name.length < 2 || name.length > 120 || !/^[A-Z0-9_-]{2,20}$/.test(code)) return json({ error: "Provide branch name and a 2–20 character branch code" }, 400, cors);
+      let body: { name?: string; address?: string };
+      try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+      const name = body.name?.trim() ?? "";
+      if (name.length < 2 || name.length > 120) return json({ error: "Provide a branch name (2-120 characters)" }, 400, cors);
       const tenant = await env.DB.prepare("SELECT id FROM tenants WHERE id = ?").bind(tenantId).first<{ id: string }>();
       if (!tenant) return json({ error: "Company not found" }, 404, cors);
       const id = crypto.randomUUID();
       try {
-        await env.DB.prepare("INSERT INTO branches (id, tenant_id, name, code, address) VALUES (?, ?, ?, ?, ?)")
-          .bind(id, tenantId, name, code, body.address?.trim() || null).run();
-      } catch { return json({ error: "Branch code already exists for this company" }, 409, cors); }
-      await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "branch.created", "branch", id, JSON.stringify({ name, code })).run();
-      return json({ branch: { id, tenantId, name, code, address: body.address?.trim() || null, status: "active" } }, 201, cors);
+        const generated = await prepareGeneratedCode(env, tenantId, auth.claims.sub, "branch", "company", "Branch", id);
+        await env.DB.batch([generated.reservation, env.DB.prepare("INSERT INTO branches (id, tenant_id, name, code, address) VALUES (?, ?, ?, ?, ?)").bind(id, tenantId, name, generated.code, body.address?.trim() || null)]);
+        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "branch.created", "branch", id, JSON.stringify({ name, code: generated.code })).run();
+        return json({ branch: { id, tenantId, name, code: generated.code, address: body.address?.trim() || null, status: "active" } }, 201, cors);
+      } catch (error) { if (error instanceof Error && error.message === "AUTO_CODE_DISABLED") return json({ error: "Branch code generation is disabled" }, 409, cors); return json({ error: "Branch name already exists or code allocation failed" }, 409, cors); }
     }
 
     return json({ error: "Not found" }, 404, cors);
