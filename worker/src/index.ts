@@ -317,7 +317,7 @@ export default {
       if (!membership) return json({ error: "Active company membership required" }, 403, cors);
       if (!["owner", "admin"].includes(membership.role)) {
         const tail = url.pathname.slice(scopedTenantMatch[0].length);
-        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") ? "procurement" : "dashboard";
+        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") ? "procurement" : "dashboard";
         const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
         const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
         const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
@@ -368,6 +368,57 @@ export default {
         return json({ created: true, id }, 201, cors);
       }
       return json({ error: "Method not allowed" }, 405, cors);
+    }
+
+    const attendanceMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/attendance$/i);
+    if (attendanceMatch) {
+      const tenantId = attendanceMatch[1];
+      if (request.method === "GET") {
+        const date = url.searchParams.get("date") || new Date().toISOString().slice(0,10);
+        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) return json({ error: "Date must be YYYY-MM-DD" },400,cors);
+        const rows = await env.DB.prepare("SELECT e.id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,e.department,e.designation,a.id AS attendanceId,a.status,a.check_in AS checkIn,a.check_out AS checkOut FROM employees e LEFT JOIN employee_attendance a ON a.employee_id=e.id AND a.tenant_id=e.tenant_id AND a.attendance_date=? WHERE e.tenant_id=? AND e.status='active' ORDER BY e.full_name").bind(date,tenantId).all();
+        return json({ date, attendance: rows.results ?? [] },200,cors);
+      }
+      if (request.method === "POST") {
+        let body:{employeeId?:string;date?:string;status?:string;checkIn?:string;checkOut?:string};
+        try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        if(!body.employeeId||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.date||"")||!["present","absent","half_day"].includes(body.status||""))return json({error:"Employee, date and valid attendance status are required"},400,cors);
+        const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
+        if(!employee)return json({error:"Active employee not found in this company"},404,cors);
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO employee_attendance (id,tenant_id,employee_id,attendance_date,status,check_in,check_out,marked_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id,attendance_date) DO UPDATE SET status=excluded.status,check_in=excluded.check_in,check_out=excluded.check_out,marked_by=excluded.marked_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(id,tenantId,body.employeeId,body.date,body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"attendance.marked","employee_attendance",body.employeeId,JSON.stringify({date:body.date,status:body.status})).run();
+        return json({saved:true},200,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+    const leaveMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/leaves(?:\\/([a-f0-9-]+))?$/i);
+    if (leaveMatch) {
+      const tenantId=leaveMatch[1]; const leaveId=leaveMatch[2];
+      if(request.method==="GET"){
+        const rows=await env.DB.prepare("SELECT l.id,l.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,l.leave_type AS leaveType,l.start_date AS startDate,l.end_date AS endDate,l.reason,l.status,l.review_note AS reviewNote,l.created_at AS createdAt FROM leave_requests l JOIN employees e ON e.id=l.employee_id AND e.tenant_id=l.tenant_id WHERE l.tenant_id=? ORDER BY l.created_at DESC LIMIT 200").bind(tenantId).all();
+        return json({leaves:rows.results??[]},200,cors);
+      }
+      if(request.method==="POST"&&!leaveId){
+        let body:{employeeId?:string;leaveType?:string;startDate?:string;endDate?:string;reason?:string};
+        try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        if(!body.employeeId||!["casual","sick","earned","unpaid","other"].includes(body.leaveType||"")||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.startDate||"")||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.endDate||"")||body.endDate!<escape><</escape>body.startDate)return json({error:"Provide employee, leave type and a valid date range"},400,cors);
+        const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
+        if(!employee)return json({error:"Active employee not found in this company"},404,cors);
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO leave_requests (id,tenant_id,employee_id,leave_type,start_date,end_date,reason) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.leaveType,body.startDate,body.endDate,body.reason?.trim()||null).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"leave.requested","leave_request",id,JSON.stringify({employeeId:body.employeeId,startDate:body.startDate,endDate:body.endDate})).run();
+        return json({created:true,id},201,cors);
+      }
+      if(request.method==="PATCH"&&leaveId){
+        let body:{status?:string;reviewNote?:string};try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        if(!["approved","rejected"].includes(body.status||""))return json({error:"Leave decision must be approved or rejected"},400,cors);
+        const result=await env.DB.prepare("UPDATE leave_requests SET status=?,review_note=?,reviewed_by=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=? AND status='pending'").bind(body.status,body.reviewNote?.trim()||null,auth.claims.sub,leaveId,tenantId).run();
+        if(!result.meta.changes)return json({error:"Pending leave request not found"},404,cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"leave."+body.status,"leave_request",leaveId,JSON.stringify({reviewNote:body.reviewNote||null})).run();
+        return json({updated:true},200,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
     }
 
     const employeeCollectionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees$/i);
