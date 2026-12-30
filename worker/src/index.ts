@@ -454,7 +454,7 @@ export default {
         if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
         const validationError = await validateRecordData(moduleKey, screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        // Module records receive their permanent code on the server; client-supplied codes are ignored.
+        // Module records receive a permanent server code; manual codes require an explicit setting and owner/admin authorization.
         const entityKey = (moduleKey + "_" + screenKey).toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^([^a-z])/, "e_$1").padEnd(2, "_");
         // Every catalogue screen is code-enabled by default. An administrator can
         // subsequently customize or disable its setting in Universal Code Generation.
@@ -501,7 +501,7 @@ export default {
             env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
               .bind(id, tenantId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
             env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
-              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey,recordCode:code,codeReservationId:reservationId}))
+              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey,recordCode:code,codeReservationId:reservationId,manualOverride:Boolean(requestedCode)}))
           ]);
         } catch { return json({ error: "Unable to create record or assign its generated code. Retry to obtain a new code." }, 409, cors); }
         return json({ created: true, id, recordCode: code, codeReservationId: reservationId }, 201, cors);
