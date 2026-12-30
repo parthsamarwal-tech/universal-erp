@@ -651,13 +651,26 @@ export default {
       const tenantId=payrollGenerateMatch[1];let body:{period?:string};
       try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
       if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(body.period||""))return json({error:"Payroll period must be YYYY-MM"},400,cors);
-      const rows=await env.DB.prepare("SELECT e.id AS employeeId,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise FROM employees e JOIN employee_salary_structures s ON s.employee_id=e.id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.status='active'").bind(tenantId).all<{employeeId:string;basicPaise:number;allowancesPaise:number;deductionsPaise:number}>();
+      const rows=await env.DB.prepare("SELECT e.id AS employeeId,e.branch_id AS branchId,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise FROM employees e JOIN employee_salary_structures s ON s.employee_id=e.id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.status='active'").bind(tenantId).all<{employeeId:string;branchId:string|null;basicPaise:number;allowancesPaise:number;deductionsPaise:number}>();
       let created=0,skipped=0;
       for(const row of rows.results??[]){
         const net=row.basicPaise+row.allowancesPaise-row.deductionsPaise;
         if(net<0){skipped++;continue;}
-        const result=await env.DB.prepare("INSERT INTO payroll_records (id,tenant_id,employee_id,period,basic_paise,allowances_paise,deductions_paise,net_paise,generated_by) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id,period) DO NOTHING").bind(crypto.randomUUID(),tenantId,row.employeeId,body.period,row.basicPaise,row.allowancesPaise,row.deductionsPaise,net,auth.claims.sub).run();
-        if(result.meta.changes)created++;else skipped++;
+        const payrollId=crypto.randomUUID();
+        let generatedPayroll:{code:string;reservation:D1PreparedStatement};
+        try{generatedPayroll=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"payroll_record","hr","Payroll Record",payrollId,row.branchId??null);}
+        catch(error){return json({error:error instanceof Error?error.message:"Payroll code generation failed"},409,cors);}
+        try{
+          await env.DB.batch([
+            generatedPayroll.reservation,
+            env.DB.prepare("INSERT INTO payroll_records (id,tenant_id,employee_id,period,basic_paise,allowances_paise,deductions_paise,net_paise,generated_by,payroll_code) VALUES (?,?,?,?,?,?,?,?,?,?)")
+              .bind(payrollId,tenantId,row.employeeId,body.period,row.basicPaise,row.allowancesPaise,row.deductionsPaise,net,auth.claims.sub,generatedPayroll.code)
+          ]);
+          created++;
+        }catch(error){
+          const exists=await env.DB.prepare("SELECT id FROM payroll_records WHERE tenant_id=? AND employee_id=? AND period=?").bind(tenantId,row.employeeId,body.period).first();
+          if(exists)skipped++;else return json({error:"Payroll record or code reservation could not be saved"},409,cors);
+        }
       }
       await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"payroll.generated","payroll_records",body.period,JSON.stringify({period:body.period,created,skipped})).run();
       return json({created,skipped},200,cors);
@@ -668,7 +681,7 @@ export default {
       if(request.method==="GET"&&!recordId){
         const period=url.searchParams.get("period")||new Date().toISOString().slice(0,7);
         if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))return json({error:"Payroll period must be YYYY-MM"},400,cors);
-        const rows=await env.DB.prepare("SELECT p.id,p.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,p.period,p.basic_paise AS basicPaise,p.allowances_paise AS allowancesPaise,p.deductions_paise AS deductionsPaise,p.net_paise AS netPaise,p.status,p.paid_at AS paidAt FROM payroll_records p JOIN employees e ON e.id=p.employee_id AND e.tenant_id=p.tenant_id WHERE p.tenant_id=? AND p.period=? ORDER BY e.full_name").bind(tenantId,period).all();
+        const rows=await env.DB.prepare("SELECT p.id,p.payroll_code AS payrollCode,p.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,p.period,p.basic_paise AS basicPaise,p.allowances_paise AS allowancesPaise,p.deductions_paise AS deductionsPaise,p.net_paise AS netPaise,p.status,p.paid_at AS paidAt FROM payroll_records p JOIN employees e ON e.id=p.employee_id AND e.tenant_id=p.tenant_id WHERE p.tenant_id=? AND p.period=? ORDER BY e.full_name").bind(tenantId,period).all();
         return json({payroll:rows.results??[]},200,cors);
       }
       if(request.method==="PATCH"&&recordId){
@@ -691,8 +704,22 @@ export default {
         if(request.method==="POST"){let b:{name?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}const name=b.name?.trim()||"";if(name.length<2||name.length>100)return json({error:"Valid cost centre name required"},400,cors);const id=crypto.randomUUID();let generated:{code:string;reservation:unknown};try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_cost_centre","finance","Cost Centre",id);}catch(error){return json({error:error instanceof Error?error.message:"Cost centre code generation failed"},409,cors);}try{await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO finance_cost_centres (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,generated.code,name)]);}catch{return json({error:"Cost centre code already exists or record could not be saved"},409,cors);}return json({created:true,id,code:generated.code},201,cors);}
       }
       if(financeResource==="budgets"){
-        if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
-        if(request.method==="POST"){let b:{period?:string;accountId?:string;budgetPaise?:number;costCentreId?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period||"")||!b.accountId||!Number.isSafeInteger(b.budgetPaise)||b.budgetPaise!<0)return json({error:"Valid month, account and non-negative budget required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||!["income","expense"].includes(account.account_type))return json({error:"Budget account must be income or expense"},400,cors);if(b.costCentreId){const c=await env.DB.prepare("SELECT id FROM finance_cost_centres WHERE id=? AND tenant_id=? AND status='active'").bind(b.costCentreId,tenantId).first();if(!c)return json({error:"Cost centre not found"},404,cors);}const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO finance_budgets (id,tenant_id,period,account_id,budget_paise,cost_centre_id,notes,created_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,period,account_id,cost_centre_id) DO UPDATE SET budget_paise=excluded.budget_paise,notes=excluded.notes").bind(id,tenantId,b.period,b.accountId,b.budgetPaise,b.costCentreId||null,b.notes?.trim()||null,auth.claims.sub).run();}catch{return json({error:"Budget could not be saved"},409,cors);}return json({saved:true},200,cors);}
+        if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.budget_code AS budgetCode,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
+        if(request.method==="POST"){let b:{period?:string;accountId?:string;budgetPaise?:number;costCentreId?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period||"")||!b.accountId||!Number.isSafeInteger(b.budgetPaise)||b.budgetPaise!<0)return json({error:"Valid month, account and non-negative budget required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||!["income","expense"].includes(account.account_type))return json({error:"Budget account must be income or expense"},400,cors);if(b.costCentreId){const c=await env.DB.prepare("SELECT id FROM finance_cost_centres WHERE id=? AND tenant_id=? AND status='active'").bind(b.costCentreId,tenantId).first();if(!c)return json({error:"Cost centre not found"},404,cors);}const existing=await env.DB.prepare("SELECT id,budget_code AS budgetCode FROM finance_budgets WHERE tenant_id=? AND period=? AND account_id=? AND cost_centre_id IS ?").bind(tenantId,b.period,b.accountId,b.costCentreId||null).first<{id:string;budgetCode:string}>();
+          if(existing){
+            try{await env.DB.prepare("UPDATE finance_budgets SET budget_paise=?,notes=? WHERE id=? AND tenant_id=?").bind(b.budgetPaise,b.notes?.trim()||null,existing.id,tenantId).run();}
+            catch{return json({error:"Budget could not be updated"},409,cors);}
+            return json({saved:true,id:existing.id,budgetCode:existing.budgetCode},200,cors);
+          }
+          const id=crypto.randomUUID();let generatedBudget:{code:string;reservation:D1PreparedStatement};
+          try{generatedBudget=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_budget","finance","Finance Budget",id);}
+          catch(error){return json({error:error instanceof Error?error.message:"Budget code generation failed"},409,cors);}
+          try{await env.DB.batch([
+            generatedBudget.reservation,
+            env.DB.prepare("INSERT INTO finance_budgets (id,tenant_id,period,account_id,budget_paise,cost_centre_id,notes,created_by,budget_code) VALUES (?,?,?,?,?,?,?,?,?)")
+              .bind(id,tenantId,b.period,b.accountId,b.budgetPaise,b.costCentreId||null,b.notes?.trim()||null,auth.claims.sub,generatedBudget.code)
+          ]);}catch{return json({error:"Budget already exists or code reservation could not be saved; reload and retry"},409,cors);}
+          return json({saved:true,id,budgetCode:generatedBudget.code},201,cors);}
       }
       if(financeResource==="depreciation"&&request.method==="POST"){
         let b:{assetId?:string;period?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
