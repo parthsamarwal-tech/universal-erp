@@ -441,13 +441,28 @@ export default {
         const validationError = await validateRecordData(moduleKey, screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
         // Module records receive their permanent code on the server; client-supplied codes are ignored.
-        const entityKey = screenKey.toLowerCase().replace(/[^a-z0-9_]/g, "_");
-        const setting = await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id = ? AND entity_key = ? AND enabled = 1")
+        const entityKey = screenKey.toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^([^a-z])/, "_$1");
+        // Every catalogue screen is code-enabled by default. An administrator can
+        // subsequently customize or disable its setting in Universal Code Generation.
+        await env.DB.prepare(`INSERT INTO code_generation_settings
+          (id,tenant_id,entity_key,module_key,label,enabled,prefix,separator,padding,reset_frequency,include_year,updated_by)
+          VALUES (?,?,?,?,?,1,?,'-',6,'never','none',?)
+          ON CONFLICT(tenant_id,entity_key) DO NOTHING`)
+          .bind(crypto.randomUUID(), tenantId, entityKey, moduleKey.toLowerCase().replace(/[^a-z0-9_]/g, "_"), screenKey, entityKey.toUpperCase().replace(/_/g, "").slice(0,4), auth.claims.sub).run();
+        const setting = await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id = ? AND entity_key = ?")
           .bind(tenantId, entityKey).first<CodeSetting>();
-        if (!setting) return json({ error: `Automatic code generation is not enabled for screen "${screenKey}". Configure entity "${entityKey}" in Universal Code Generation settings first.` }, 409, cors);
-        const branchCode = "";
+        if (!setting || !setting.enabled) return json({ error: `Automatic code generation is disabled for screen "${screenKey}". Enable entity "${entityKey}" in Universal Code Generation settings first.` }, 409, cors);
+        const recordData = body.data as Record<string, unknown>;
+        const requestedBranchId = typeof recordData.branchId === "string" ? recordData.branchId : null;
+        let branchId: string | null = null, branchCode = "";
+        if (requestedBranchId) {
+          const branch = await env.DB.prepare("SELECT id,code FROM branches WHERE id=? AND tenant_id=? AND status='active'")
+            .bind(requestedBranchId, tenantId).first<{id:string;code:string}>();
+          if (!branch) return json({ error: "Invalid branch for this company" }, 400, cors);
+          branchId = branch.id; branchCode = branch.code;
+        }
         const parts = codeDateParts(new Date(), setting.reset_frequency, setting.include_year, setting.date_format);
-        const scope = setting.reset_frequency === "never" ? "all" : parts.scope;
+        const scope = (setting.reset_frequency === "never" ? "all" : parts.scope) + (branchId ? ":branch:" + branchId : "");
         const sequence = await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id, entity_key, scope_key, next_value) VALUES (?, ?, ?, 2) ON CONFLICT(tenant_id, entity_key, scope_key) DO UPDATE SET next_value = code_generation_sequences.next_value + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value - 1 AS allocated")
           .bind(tenantId, entityKey, scope).first<{allocated:number}>();
         if (!sequence?.allocated) return json({ error: "Automatic code allocation failed; retry the request." }, 503, cors);
@@ -455,8 +470,8 @@ export default {
         const id = crypto.randomUUID(), reservationId = crypto.randomUUID();
         try {
           await env.DB.batch([
-            env.DB.prepare("INSERT INTO generated_codes (id, tenant_id, entity_key, scope_key, sequence_value, code, record_id, status, reserved_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'assigned', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
-              .bind(reservationId, tenantId, entityKey, scope, sequence.allocated, code, id, auth.claims.sub),
+            env.DB.prepare("INSERT INTO generated_codes (id, tenant_id, branch_id, entity_key, scope_key, sequence_value, code, record_id, status, reserved_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'assigned', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+              .bind(reservationId, tenantId, branchId, entityKey, scope, sequence.allocated, code, id, auth.claims.sub),
             env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
               .bind(id, tenantId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
             env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
