@@ -755,13 +755,16 @@ export default {
         if(amount<=0)return json({error:"Asset is fully depreciated"},409,cors);
         const id=crypto.randomUUID(),journalId=crypto.randomUUID(),date=b.period+"-01";
         let generatedVoucher:{code:string;reservation:unknown};try{generatedVoucher=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"journal_voucher","finance","Journal Voucher",journalId);}catch(error){return json({error:error instanceof Error?error.message:"Voucher code generation failed"},409,cors);}
+        let generatedDepreciation:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedDepreciation=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_asset_depreciation","finance","Asset Depreciation",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Depreciation code generation failed"},409,cors);}
         try{await env.DB.batch([
-          generatedVoucher.reservation,
+          generatedVoucher.reservation,generatedDepreciation.reservation,
           env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation",generatedVoucher.code,auth.claims.sub),
-          env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub)
+          env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by,depreciation_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub,generatedDepreciation.code)
         ]);}catch{return json({error:"Depreciation already posted for this period or posting failed"},409,cors);}
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId,voucherNumber:generatedVoucher.code})).run();
-        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code},201,cors);
+        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code,depreciationCode:generatedDepreciation.code},201,cors);
       }
       if(financeResource==="fixed-assets"){
         if(request.method==="GET"){
@@ -1049,7 +1052,7 @@ export default {
           env.DB.prepare("SELECT id,code,name,status FROM inventory_categories WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
           env.DB.prepare("SELECT id,code,name,address,status FROM inventory_warehouses WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
           env.DB.prepare("SELECT p.id,p.sku,p.name,p.category_id AS categoryId,c.name AS categoryName,p.unit,p.reorder_level AS reorderLevel,p.status,COALESCE(SUM(CASE WHEN m.movement_type IN ('opening','in','transfer_in') THEN m.quantity WHEN m.movement_type IN ('out','transfer_out') THEN -m.quantity ELSE 0 END),0) AS stock FROM inventory_products p LEFT JOIN inventory_categories c ON c.id=p.category_id AND c.tenant_id=p.tenant_id LEFT JOIN inventory_stock_movements m ON m.product_id=p.id AND m.tenant_id=p.tenant_id WHERE p.tenant_id=? GROUP BY p.id ORDER BY p.name").bind(tenantId).all(),
-          env.DB.prepare("SELECT m.id,p.name AS productName,p.sku,w.name AS warehouseName,m.movement_type AS movementType,m.quantity,m.unit_cost_paise AS unitCostPaise,m.reference,m.created_at AS createdAt,p.unit FROM inventory_stock_movements m JOIN inventory_products p ON p.id=m.product_id AND p.tenant_id=m.tenant_id JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.tenant_id=m.tenant_id WHERE m.tenant_id=? ORDER BY m.created_at DESC LIMIT 100").bind(tenantId).all()
+          env.DB.prepare("SELECT m.id,m.movement_code AS movementCode,p.name AS productName,p.sku,w.name AS warehouseName,m.movement_type AS movementType,m.quantity,m.unit_cost_paise AS unitCostPaise,m.reference,m.created_at AS createdAt,p.unit FROM inventory_stock_movements m JOIN inventory_products p ON p.id=m.product_id AND p.tenant_id=m.tenant_id JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.tenant_id=m.tenant_id WHERE m.tenant_id=? ORDER BY m.created_at DESC LIMIT 100").bind(tenantId).all()
         ]);
         return json({categories:categories.results??[],warehouses:warehouses.results??[],products:products.results??[],movements:movements.results??[]},200,cors);
       }
@@ -1092,7 +1095,10 @@ export default {
           ]);
           if(!product||!warehouse)return json({error:"Product or warehouse not found in this company"},404,cors);
           if(typ==="out"&&(stock?.qty??0)<qty!)return json({error:"Insufficient stock for this stock-out"},409,cors);
-          await env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.productId,b.warehouseId,typ,qty,unitCost,b.reference?.trim()||null,b.notes?.trim()||null,auth.claims.sub).run();
+          let generatedMovement:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedMovement=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_stock_movement","inventory","Stock Movement",id,b.warehouseId);}
+          catch(error){return json({error:error instanceof Error?error.message:"Stock movement code generation failed"},409,cors);}
+          await env.DB.batch([generatedMovement.reservation,env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by,movement_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.productId,b.warehouseId,typ,qty,unitCost,b.reference?.trim()||null,b.notes?.trim()||null,auth.claims.sub,generatedMovement.code)]);
           await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory.stock."+typ,"inventory_stock_movement",id,JSON.stringify({productId:b.productId,warehouseId:b.warehouseId,quantity:qty,reference:b.reference||null})).run();
           return json({created:true,id},201,cors);
         }else{return json({error:"Unknown inventory resource"},404,cors);}
