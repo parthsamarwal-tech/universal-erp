@@ -25,5 +25,8 @@ jobs:
       - name: Test code generation engine
         run: npm test
 
+      - name: Test D1 code allocation and tenant isolation
+        run: python3 -m unittest discover -s worker/tests -p 'test_*.py' -v
+
       - name: Validate Cloudflare Worker bundle (dry run)
         run: npx wrangler deploy --dry-run
