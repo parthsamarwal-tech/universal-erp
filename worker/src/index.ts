@@ -1,3 +1,4 @@
+import { codeDateParts, renderGeneratedCode, type CodeSetting } from "./code-generation";
 export interface Env {
   ALLOWED_ORIGIN?: string;
   FIREBASE_PROJECT_ID?: string;
@@ -128,6 +129,35 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
   return true;
 }
 
+
+
+async function prepareGeneratedCode(env:Env,tenantId:string,actorUid:string,entityKey:string,moduleKey:string,label:string,recordId:string,branchId:string|null=null) {
+ await env.DB.prepare(`INSERT INTO code_generation_settings
+  (id,tenant_id,entity_key,module_key,label,enabled,prefix,separator,padding,reset_frequency,include_year,updated_by)
+  VALUES (?,?,?,?,?,1,?,'-',6,'never','none',?)
+  ON CONFLICT(tenant_id,entity_key) DO NOTHING`)
+  .bind(crypto.randomUUID(),tenantId,entityKey,moduleKey,label,entityKey.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,4),actorUid).run();
+ const setting=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?")
+  .bind(tenantId,entityKey).first<CodeSetting>();
+ if(!setting||!setting.enabled) throw new Error("AUTO_CODE_DISABLED");
+ let branchCode="";
+ if(branchId){
+  const branch=await env.DB.prepare("SELECT code FROM branches WHERE id=? AND tenant_id=? AND status='active'")
+   .bind(branchId,tenantId).first<{code:string}>();
+  if(!branch) throw new Error("INVALID_BRANCH");
+  branchCode=branch.code;
+ }
+ const parts=codeDateParts(new Date(),setting.reset_frequency,setting.include_year,setting.date_format);
+ const scope=(setting.reset_frequency==="never"?"all":parts.scope)+(branchId?":branch:"+branchId:"");
+ const seq=await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id,entity_key,scope_key,next_value) VALUES (?,?,?,2) ON CONFLICT(tenant_id,entity_key,scope_key) DO UPDATE SET next_value=code_generation_sequences.next_value+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value-1 AS allocated")
+  .bind(tenantId,entityKey,scope).first<{allocated:number}>();
+ if(!seq?.allocated) throw new Error("AUTO_CODE_ALLOCATION_FAILED");
+ const code=renderGeneratedCode(setting,seq.allocated,{company:setting.company_prefix,branch:setting.branch_prefix||branchCode,year:parts.year,date:parts.date});
+ const reservationId=crypto.randomUUID();
+ const reservation=env.DB.prepare("INSERT INTO generated_codes (id,tenant_id,branch_id,entity_key,scope_key,sequence_value,code,record_id,status,reserved_by,assigned_at) VALUES (?,?,?,?,?,?,?,?,'assigned',?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+  .bind(reservationId,tenantId,branchId,entityKey,scope,seq.allocated,code,recordId,actorUid);
+ return {code,reservation};
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -326,6 +356,45 @@ export default {
       }
     }
 
+
+    const codeSettingsMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/code-generation\/settings$/i);
+    if(codeSettingsMatch && request.method==="GET"){
+      const rows=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? ORDER BY module_key,entity_key").bind(codeSettingsMatch[1]).all<CodeSetting>();
+      return json({settings:rows.results??[]},200,cors);
+    }
+    if(codeSettingsMatch && request.method==="PUT"){
+      let body:{settings?:Array<Partial<CodeSetting>>};try{body=await request.json() as {settings?:Array<Partial<CodeSetting>>};}catch{return json({error:"Invalid JSON body"},400,cors);}
+      if(!Array.isArray(body.settings)||body.settings.length>500)return json({error:"settings must be an array (maximum 500)"},400,cors);
+      const statements=[];
+      for(const x of body.settings){
+        const entity=String(x.entity_key??"").trim().toLowerCase(),label=String(x.label??"").trim(),module=String(x.module_key??"").trim().toLowerCase(),sep=String(x.separator??"-"),padding=Number(x.padding??6),reset=String(x.reset_frequency??"never"),year=String(x.include_year??"none"),pattern=x.custom_pattern==null?null:String(x.custom_pattern);
+        if(!/^[a-z][a-z0-9_]{1,79}$/.test(entity)||!label||label.length>120||!module||module.length>80||sep.length>3||!Number.isInteger(padding)||padding<1||padding>18||!["never","daily","monthly","yearly","financial_year"].includes(reset)||!["none","calendar","financial"].includes(year)||(pattern&&pattern.length>160))return json({error:"Invalid code-generation setting",entity},400,cors);
+        const existing=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?").bind(codeSettingsMatch[1],entity).first<CodeSetting>();
+        const id=existing?.id??crypto.randomUUID(),enabled=x.enabled===0?0:1,allow=x.allow_manual_override===1?1:0;
+        const vals=[enabled,String(x.prefix??""),String(x.suffix??""),String(x.module_prefix??""),String(x.company_prefix??""),String(x.branch_prefix??""),year,String(x.date_format??""),sep,padding,reset,pattern,allow];
+        if(vals.slice(1,6).some(v=>String(v).length>24)||String(x.date_format??"").length>24)return json({error:"Code format component is too long"},400,cors);
+        statements.push(env.DB.prepare(`INSERT INTO code_generation_settings (id,tenant_id,entity_key,module_key,submodule_key,label,enabled,prefix,suffix,module_prefix,company_prefix,branch_prefix,include_year,date_format,separator,padding,reset_frequency,custom_pattern,allow_manual_override,updated_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,entity_key) DO UPDATE SET module_key=excluded.module_key,submodule_key=excluded.submodule_key,label=excluded.label,enabled=excluded.enabled,prefix=excluded.prefix,suffix=excluded.suffix,module_prefix=excluded.module_prefix,company_prefix=excluded.company_prefix,branch_prefix=excluded.branch_prefix,include_year=excluded.include_year,date_format=excluded.date_format,separator=excluded.separator,padding=excluded.padding,reset_frequency=excluded.reset_frequency,custom_pattern=excluded.custom_pattern,allow_manual_override=excluded.allow_manual_override,updated_by=excluded.updated_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(id,codeSettingsMatch[1],entity,module,x.submodule_key??null,label,...vals,auth.claims.sub));
+        statements.push(env.DB.prepare("INSERT INTO code_generation_audit (id,tenant_id,entity_key,action,actor_uid,before_json,after_json) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),codeSettingsMatch[1],entity,"settings.updated",auth.claims.sub,existing?JSON.stringify(existing):null,JSON.stringify(x)));
+      }
+      if(statements.length)await env.DB.batch(statements);
+      return json({updated:true,count:body.settings.length},200,cors);
+    }
+    const codeGenerateMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/code-generation\/([a-z][a-z0-9_]{1,79})\/generate$/i);
+    if(codeGenerateMatch && request.method==="POST"){
+      let body:{branchId?:string};try{body=await request.json() as {branchId?:string};}catch{return json({error:"Invalid JSON body"},400,cors);}
+      const tenantId=codeGenerateMatch[1],entity=codeGenerateMatch[2],setting=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?").bind(tenantId,entity).first<CodeSetting>();
+      if(!setting||!setting.enabled)return json({error:"Code generation is not configured or disabled"},409,cors);
+      let branchId:string|null=null,branchCode="";
+      if(body.branchId){const b=await env.DB.prepare("SELECT id,code FROM branches WHERE id=? AND tenant_id=? AND status='active'").bind(body.branchId,tenantId).first<{id:string;code:string}>();if(!b)return json({error:"Invalid branch for this company"},400,cors);branchId=b.id;branchCode=b.code;}
+      const p=codeDateParts(new Date(),setting.reset_frequency,setting.include_year,setting.date_format),scope=(setting.reset_frequency==="never"?"all":p.scope)+(branchId?":branch:"+branchId:"");
+      const seq=await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id,entity_key,scope_key,next_value) VALUES (?,?,?,2) ON CONFLICT(tenant_id,entity_key,scope_key) DO UPDATE SET next_value=code_generation_sequences.next_value+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value-1 AS allocated").bind(tenantId,entity,scope).first<{allocated:number}>();
+      if(!seq?.allocated)return json({error:"Sequence allocation failed"},503,cors);
+      const code=renderGeneratedCode(setting,seq.allocated,{company:setting.company_prefix,branch:setting.branch_prefix||branchCode,year:p.year,date:p.date}),id=crypto.randomUUID();
+      try{await env.DB.prepare("INSERT INTO generated_codes (id,tenant_id,branch_id,entity_key,scope_key,sequence_value,code,status,reserved_by) VALUES (?,?,?,?,?,?,?,'reserved',?)").bind(id,tenantId,branchId,entity,scope,seq.allocated,code,auth.claims.sub).run();}catch{return json({error:"Code reservation conflict; request a fresh code"},409,cors);}
+      return json({code,reservationId:id,entityKey:entity,sequence:seq.allocated,status:"reserved"},201,cors);
+    }
+
     const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
     if (moduleCatalogMatch && request.method === "GET") {
       const tenantId = moduleCatalogMatch[1];
@@ -385,14 +454,45 @@ export default {
         if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
         const validationError = await validateRecordData(moduleKey, screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        const id = crypto.randomUUID();
+        // Module records receive their permanent code on the server; client-supplied codes are ignored.
+        const entityKey = (moduleKey + "_" + screenKey).toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^([^a-z])/, "e_$1").padEnd(2, "_");
+        // Every catalogue screen is code-enabled by default. An administrator can
+        // subsequently customize or disable its setting in Universal Code Generation.
+        await env.DB.prepare(`INSERT INTO code_generation_settings
+          (id,tenant_id,entity_key,module_key,label,enabled,prefix,separator,padding,reset_frequency,include_year,updated_by)
+          VALUES (?,?,?,?,?,1,?,'-',6,'never','none',?)
+          ON CONFLICT(tenant_id,entity_key) DO NOTHING`)
+          .bind(crypto.randomUUID(), tenantId, entityKey, moduleKey.toLowerCase().replace(/[^a-z0-9_]/g, "_"), screenKey, entityKey.toUpperCase().replace(/_/g, "").slice(0,4), auth.claims.sub).run();
+        const setting = await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id = ? AND entity_key = ?")
+          .bind(tenantId, entityKey).first<CodeSetting>();
+        if (!setting || !setting.enabled) return json({ error: `Automatic code generation is disabled for screen "${screenKey}". Enable entity "${entityKey}" in Universal Code Generation settings first.` }, 409, cors);
+        const recordData = body.data as Record<string, unknown>;
+        const requestedBranchId = typeof recordData.branchId === "string" ? recordData.branchId : null;
+        let branchId: string | null = null, branchCode = "";
+        if (requestedBranchId) {
+          const branch = await env.DB.prepare("SELECT id,code FROM branches WHERE id=? AND tenant_id=? AND status='active'")
+            .bind(requestedBranchId, tenantId).first<{id:string;code:string}>();
+          if (!branch) return json({ error: "Invalid branch for this company" }, 400, cors);
+          branchId = branch.id; branchCode = branch.code;
+        }
+        const parts = codeDateParts(new Date(), setting.reset_frequency, setting.include_year, setting.date_format);
+        const scope = (setting.reset_frequency === "never" ? "all" : parts.scope) + (branchId ? ":branch:" + branchId : "");
+        const sequence = await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id, entity_key, scope_key, next_value) VALUES (?, ?, ?, 2) ON CONFLICT(tenant_id, entity_key, scope_key) DO UPDATE SET next_value = code_generation_sequences.next_value + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value - 1 AS allocated")
+          .bind(tenantId, entityKey, scope).first<{allocated:number}>();
+        if (!sequence?.allocated) return json({ error: "Automatic code allocation failed; retry the request." }, 503, cors);
+        const code = renderGeneratedCode(setting, sequence.allocated, { company: setting.company_prefix, branch: setting.branch_prefix || branchCode, year: parts.year, date: parts.date });
+        const id = crypto.randomUUID(), reservationId = crypto.randomUUID();
         try {
-          await env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(id, tenantId, moduleKey, screenKey, body.recordCode?.trim() || null, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub).run();
-        } catch { return json({ error: "Unable to create record. Check duplicate code and field values." }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey})).run();
-        return json({ created: true, id }, 201, cors);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO generated_codes (id, tenant_id, branch_id, entity_key, scope_key, sequence_value, code, record_id, status, reserved_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'assigned', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+              .bind(reservationId, tenantId, branchId, entityKey, scope, sequence.allocated, code, id, auth.claims.sub),
+            env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(id, tenantId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
+            env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey,recordCode:code,codeReservationId:reservationId}))
+          ]);
+        } catch { return json({ error: "Unable to create record or assign its generated code. Retry to obtain a new code." }, 409, cors); }
+        return json({ created: true, id, recordCode: code, codeReservationId: reservationId }, 201, cors);
       }
       if (recordId && request.method === "PUT") {
         let body: { data?:unknown; recordCode?:string; remarks?:string; status?:string };
@@ -401,8 +501,8 @@ export default {
         if (!existing) return json({ error: "Record not found" }, 404, cors);
         const validationError = await validateRecordData(existing.moduleKey, existing.screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, record_code = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
-          .bind(JSON.stringify(body.data), body.recordCode?.trim() || null, body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
+        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
+          .bind(JSON.stringify(body.data), body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
         await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.updated", "erp_module_record", recordId, JSON.stringify({moduleKey:existing.moduleKey,screenKey:existing.screenKey})).run();
         return json({ updated: true, id: recordId }, 200, cors);
@@ -576,7 +676,7 @@ export default {
       const tenantId=financeMatch[1],financeResource=financeMatch[2]||"overview";
       if(financeResource==="cost-centres"){
         if(request.method==="GET"){const r=await env.DB.prepare("SELECT id,code,name,status FROM finance_cost_centres WHERE tenant_id=? ORDER BY code").bind(tenantId).all();return json({costCentres:r.results??[]},200,cors);}
-        if(request.method==="POST"){let b:{code?:string;name?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>100)return json({error:"Valid cost centre code and name required"},400,cors);const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO finance_cost_centres (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,code,name).run();}catch{return json({error:"Cost centre code already exists"},409,cors);}return json({created:true,id},201,cors);}
+        if(request.method==="POST"){let b:{name?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}const name=b.name?.trim()||"";if(name.length<2||name.length>100)return json({error:"Valid cost centre name required"},400,cors);const id=crypto.randomUUID();let generated:{code:string;reservation:unknown};try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_cost_centre","finance","Cost Centre",id);}catch(error){return json({error:error instanceof Error?error.message:"Cost centre code generation failed"},409,cors);}try{await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO finance_cost_centres (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,generated.code,name)]);}catch{return json({error:"Cost centre code already exists or record could not be saved"},409,cors);}return json({created:true,id,code:generated.code},201,cors);}
       }
       if(financeResource==="budgets"){
         if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
@@ -592,12 +692,14 @@ export default {
         const remaining=asset.cost-asset.residual-(prior?.total??0),monthly=Math.ceil((asset.cost-asset.residual)/asset.life),amount=Math.min(remaining,monthly);
         if(amount<=0)return json({error:"Asset is fully depreciated"},409,cors);
         const id=crypto.randomUUID(),journalId=crypto.randomUUID(),date=b.period+"-01";
+        let generatedVoucher:{code:string;reservation:unknown};try{generatedVoucher=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"journal_voucher","finance","Journal Voucher",journalId);}catch(error){return json({error:error instanceof Error?error.message:"Voucher code generation failed"},409,cors);}
         try{await env.DB.batch([
-          env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation","DEP-"+asset.id+"-"+b.period,auth.claims.sub),
+          generatedVoucher.reservation,
+          env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation",generatedVoucher.code,auth.claims.sub),
           env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub)
         ]);}catch{return json({error:"Depreciation already posted for this period or posting failed"},409,cors);}
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId})).run();
-        return json({posted:true,amountPaise:amount,journalEntryId:journalId},201,cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId,voucherNumber:generatedVoucher.code})).run();
+        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code},201,cors);
       }
       if(financeResource==="fixed-assets"){
         if(request.method==="GET"){
@@ -606,17 +708,17 @@ export default {
           return json({assets:assets.results??[],schedule:schedule.results??[]},200,cors);
         }
         if(request.method==="POST"){
-          let b:{assetCode?:string;name?:string;category?:string;purchaseDate?:string;costPaise?:number;residualPaise?:number;usefulLifeMonths?:number;assetAccountId?:string;accumulatedDepreciationAccountId?:string;depreciationExpenseAccountId?:string};
+          let b:{name?:string;category?:string;purchaseDate?:string;costPaise?:number;residualPaise?:number;usefulLifeMonths?:number;assetAccountId?:string;accumulatedDepreciationAccountId?:string;depreciationExpenseAccountId?:string};
           try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
-          if(!/^[A-Za-z0-9_-]{2,32}$/.test(b.assetCode||"")||!b.name?.trim()||!b.category?.trim()||!/^\\d{4}-\\d{2}-\\d{2}$/.test(b.purchaseDate||"")||!Number.isSafeInteger(b.costPaise)||b.costPaise!<=0||!Number.isSafeInteger(b.residualPaise??0)||(b.residualPaise??0)<0||(b.residualPaise??0)>=b.costPaise!||!Number.isInteger(b.usefulLifeMonths)||b.usefulLifeMonths!<1||b.usefulLifeMonths!>1200||!b.assetAccountId||!b.accumulatedDepreciationAccountId||!b.depreciationExpenseAccountId)return json({error:"Valid asset details, cost, residual value, useful life and three accounts required"},400,cors);
+          if(!b.name?.trim()||!b.category?.trim()||!/^\\d{4}-\\d{2}-\\d{2}$/.test(b.purchaseDate||"")||!Number.isSafeInteger(b.costPaise)||b.costPaise!<=0||!Number.isSafeInteger(b.residualPaise??0)||(b.residualPaise??0)<0||(b.residualPaise??0)>=b.costPaise!||!Number.isInteger(b.usefulLifeMonths)||b.usefulLifeMonths!<1||b.usefulLifeMonths!>1200||!b.assetAccountId||!b.accumulatedDepreciationAccountId||!b.depreciationExpenseAccountId)return json({error:"Valid asset details, cost, residual value, useful life and three accounts required"},400,cors);
           const ids=[b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId];
           const rows=await env.DB.prepare("SELECT id,account_type AS accountType FROM finance_accounts WHERE tenant_id=? AND status='active' AND id IN (?,?,?)").bind(tenantId,...ids).all<{id:string;accountType:string}>();
           if(rows.results?.length!==3||new Set(ids).size!==3)return json({error:"Select three different active accounts from this company"},400,cors);
           const byId=new Map(rows.results.map(x=>[x.id,x.accountType]));
           if(byId.get(ids[0])!=="asset"||byId.get(ids[1])!=="asset"||byId.get(ids[2])!=="expense")return json({error:"Asset account must be asset, accumulated depreciation account asset, and depreciation expense account expense"},400,cors);
-          const id=crypto.randomUUID();
-          try{await env.DB.prepare("INSERT INTO finance_fixed_assets (id,tenant_id,asset_code,name,category,purchase_date,cost_paise,residual_paise,useful_life_months,asset_account_id,accumulated_depreciation_account_id,depreciation_expense_account_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.assetCode.trim().toUpperCase(),b.name.trim(),b.category.trim(),b.purchaseDate,b.costPaise,b.residualPaise??0,b.usefulLifeMonths,b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId,auth.claims.sub).run();}catch{return json({error:"Asset code already exists or asset could not be saved"},409,cors);}
-          return json({created:true,id},201,cors);
+          const id=crypto.randomUUID();let generatedAsset:{code:string;reservation:unknown};try{generatedAsset=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_fixed_asset","finance","Fixed Asset",id);}catch(error){return json({error:error instanceof Error?error.message:"Asset code generation failed"},409,cors);}
+          try{await env.DB.batch([generatedAsset.reservation,env.DB.prepare("INSERT INTO finance_fixed_assets (id,tenant_id,asset_code,name,category,purchase_date,cost_paise,residual_paise,useful_life_months,asset_account_id,accumulated_depreciation_account_id,depreciation_expense_account_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,generatedAsset.code,b.name.trim(),b.category.trim(),b.purchaseDate,b.costPaise,b.residualPaise??0,b.usefulLifeMonths,b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId,auth.claims.sub)]);}catch{return json({error:"Generated asset code already exists or asset could not be saved"},409,cors);}
+          return json({created:true,id,assetCode:generatedAsset.code},201,cors);
         }
       }
       if(financeResource==="ageing"&&request.method==="GET"){
@@ -655,8 +757,8 @@ export default {
         return json({period:{from,to,asOf},trialBalance:trialRows,trialTotals:{debitPaise:trialRows.reduce((n,x)=>n+x.debitPaise,0),creditPaise:trialRows.reduce((n,x)=>n+x.creditPaise,0)},profitAndLoss:{incomePaise:income,expensePaise:expense,netProfitPaise:income-expense,lines:profitRows},balanceSheet:{assetsPaise:assets,liabilitiesPaise:liabilities,equityPaise:equity,retainedCurrentPeriodPaise:income-expense,lines:positionRows},cashFlow:{lines:cash.results??[],netCashMovementPaise:((cash.results??[]) as Array<{netMovementPaise:number}>).reduce((n,x)=>n+x.netMovementPaise,0)}},200,cors);
       }
       if(financeResource==="reconcile"){
-        if(request.method==="GET"){const r=await env.DB.prepare("SELECT r.id,r.statement_date AS statementDate,a.name AS accountName,r.statement_balance_paise AS statementBalancePaise,r.book_balance_paise AS bookBalancePaise,r.difference_paise AS differencePaise,r.status,r.notes FROM finance_bank_reconciliations r JOIN finance_accounts a ON a.id=r.account_id AND a.tenant_id=r.tenant_id WHERE r.tenant_id=? ORDER BY r.statement_date DESC LIMIT 200").bind(tenantId).all();return json({reconciliations:r.results??[]},200,cors);}
-        if(request.method==="POST"){let b:{accountId?:string;statementDate?:string;statementBalancePaise?:number;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!b.accountId||!/^\d{4}-\d{2}-\d{2}$/.test(b.statementDate||"")||!Number.isSafeInteger(b.statementBalancePaise))return json({error:"Bank account, statement date and balance required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||account.account_type!=="asset")return json({error:"Select a valid cash/bank account"},400,cors);const book=await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN debit_account_id=? THEN amount_paise ELSE 0 END)-SUM(CASE WHEN credit_account_id=? THEN amount_paise ELSE 0 END),0) AS balance FROM finance_journal_entries WHERE tenant_id=? AND (debit_account_id=? OR credit_account_id=?)").bind(b.accountId,b.accountId,tenantId,b.accountId,b.accountId).first<{balance:number}>();const bookBalance=book?.balance??0,diff=b.statementBalancePaise!-bookBalance,id=crypto.randomUUID();await env.DB.prepare("INSERT INTO finance_bank_reconciliations (id,tenant_id,account_id,statement_date,statement_balance_paise,book_balance_paise,difference_paise,status,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.accountId,b.statementDate,b.statementBalancePaise,bookBalance,diff,diff===0?"matched":"difference",b.notes?.trim()||null,auth.claims.sub).run();return json({created:true,id,bookBalancePaise:bookBalance,differencePaise:diff,status:diff===0?"matched":"difference"},201,cors);}
+        if(request.method==="GET"){const r=await env.DB.prepare("SELECT r.id,r.reconciliation_code AS reconciliationCode,r.statement_date AS statementDate,a.name AS accountName,r.statement_balance_paise AS statementBalancePaise,r.book_balance_paise AS bookBalancePaise,r.difference_paise AS differencePaise,r.status,r.notes FROM finance_bank_reconciliations r JOIN finance_accounts a ON a.id=r.account_id AND a.tenant_id=r.tenant_id WHERE r.tenant_id=? ORDER BY r.statement_date DESC LIMIT 200").bind(tenantId).all();return json({reconciliations:r.results??[]},200,cors);}
+        if(request.method==="POST"){let b:{accountId?:string;statementDate?:string;statementBalancePaise?:number;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!b.accountId||!/^\d{4}-\d{2}-\d{2}$/.test(b.statementDate||"")||!Number.isSafeInteger(b.statementBalancePaise))return json({error:"Bank account, statement date and balance required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||account.account_type!=="asset")return json({error:"Select a valid cash/bank account"},400,cors);const book=await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN debit_account_id=? THEN amount_paise ELSE 0 END)-SUM(CASE WHEN credit_account_id=? THEN amount_paise ELSE 0 END),0) AS balance FROM finance_journal_entries WHERE tenant_id=? AND (debit_account_id=? OR credit_account_id=?)").bind(b.accountId,b.accountId,tenantId,b.accountId,b.accountId).first<{balance:number}>();const bookBalance=book?.balance??0,diff=b.statementBalancePaise!-bookBalance,id=crypto.randomUUID();let generatedReconciliation:{code:string;reservation:unknown};try{generatedReconciliation=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_bank_reconciliation","finance","Bank Reconciliation",id);}catch(error){return json({error:error instanceof Error?error.message:"Reconciliation code generation failed"},409,cors);}try{await env.DB.batch([generatedReconciliation.reservation,env.DB.prepare("INSERT INTO finance_bank_reconciliations (id,tenant_id,reconciliation_code,account_id,statement_date,statement_balance_paise,book_balance_paise,difference_paise,status,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,generatedReconciliation.code,b.accountId,b.statementDate,b.statementBalancePaise,bookBalance,diff,diff===0?"matched":"difference",b.notes?.trim()||null,auth.claims.sub)]);}catch{return json({error:"Reconciliation code already exists or record could not be saved"},409,cors);}return json({created:true,id,reconciliationCode:generatedReconciliation.code,bookBalancePaise:bookBalance,differencePaise:diff,status:diff===0?"matched":"difference"},201,cors);}
       }
       if(financeResource==="overview"&&request.method==="GET"){
         const p=url.searchParams.get("period")||new Date().toISOString().slice(0,7);if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(p))return json({error:"Period must be YYYY-MM"},400,cors);
@@ -692,10 +794,10 @@ export default {
         const cash=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(body.cashAccountId,tenantId).first<{id:string;account_type:string}>();
         const category=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(body.categoryAccountId,tenantId).first<{id:string;account_type:string}>();
         if(!cash||!category||cash.id===category.id||!["asset"].includes(cash.account_type)||category.account_type!==(body.type==="income"?"income":"expense"))return json({error:"Choose a Cash/Bank account and a matching income/expense category"},400,cors);
-        const id=crypto.randomUUID(),debit=body.type==="income"?cash.id:category.id,credit=body.type==="income"?category.id:cash.id;
-        await env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,body.date,body.type,body.amountPaise,debit,credit,body.memo?.trim()||null,body.reference?.trim()||null,auth.claims.sub).run();
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance."+body.type,"finance_journal_entry",id,JSON.stringify({amountPaise:body.amountPaise,date:body.date})).run();
-        return json({created:true,id},201,cors);
+        const id=crypto.randomUUID(),debit=body.type==="income"?cash.id:category.id,credit=body.type==="income"?category.id:cash.id;let generatedEntry:{code:string;reservation:unknown};try{generatedEntry=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"journal_voucher","finance","Journal Voucher",id);}catch(error){return json({error:error instanceof Error?error.message:"Voucher code generation failed"},409,cors);}
+        try{await env.DB.batch([generatedEntry.reservation,env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,body.date,body.type,body.amountPaise,debit,credit,body.memo?.trim()||null,generatedEntry.code,auth.claims.sub)]);}catch{return json({error:"Voucher number already exists or transaction could not be saved"},409,cors);}
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance."+body.type,"finance_journal_entry",id,JSON.stringify({voucherNumber:generatedEntry.code,amountPaise:body.amountPaise,date:body.date})).run();
+        return json({created:true,id,voucherNumber:generatedEntry.code},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -773,16 +875,16 @@ export default {
           if(!Number.isSafeInteger(total))return json({error:"Invoice total is too large"},400,cors);
           const party=await env.DB.prepare("SELECT id,name FROM "+table+" WHERE id=? AND tenant_id=? AND status='active'").bind(b.partyId,tenantId).first<{id:string;name:string}>();
           if(!party)return json({error:"Party not found"},404,cors);
-          const id=crypto.randomUUID(),stmts=[env.DB.prepare("INSERT INTO business_invoices (id,tenant_id,invoice_type,invoice_number,party_id,party_name,invoice_date,due_date,subtotal_paise,tax_paise,total_paise,created_by,gst_type,cgst_paise,sgst_paise,igst_paise,place_of_supply) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,kind,b.invoiceNumber.trim(),party.id,party.name,b.invoiceDate,b.dueDate||null,subtotal,tax,total,auth.claims.sub,gstType,cgst,sgst,igst,place)];
+          const id=crypto.randomUUID();let generated:{code:string;reservation:unknown};try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,kind+"_invoice",kind,""+kind.toUpperCase()+" Invoice",id);}catch(error){return json({error:error instanceof Error?error.message:"Invoice code generation failed"},409,cors);}const invoiceNumber=generated.code,stmts=[generated.reservation,env.DB.prepare("INSERT INTO business_invoices (id,tenant_id,invoice_type,invoice_number,party_id,party_name,invoice_date,due_date,subtotal_paise,tax_paise,total_paise,created_by,gst_type,cgst_paise,sgst_paise,igst_paise,place_of_supply) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,kind,invoiceNumber,party.id,party.name,b.invoiceDate,b.dueDate||null,subtotal,tax,total,auth.claims.sub,gstType,cgst,sgst,igst,place)];
           for(const x of calculated)stmts.push(env.DB.prepare("INSERT INTO business_invoice_items (id,tenant_id,invoice_id,description,quantity,unit_price_paise,line_total_paise,hsn_sac,gst_rate_bps,taxable_paise,cgst_paise,sgst_paise,igst_paise) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,id,x.description,x.quantity,x.unitPricePaise,x.line,x.hsnSac,x.rate,x.taxable,x.cgst,x.sgst,x.igst));
           try{await env.DB.batch(stmts);}catch{return json({error:"Duplicate invoice number or save failed"},409,cors);}
-          await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,kind+".invoice.created","business_invoice",id,JSON.stringify({invoiceNumber:b.invoiceNumber,totalPaise:total,cgstPaise:cgst,sgstPaise:sgst,igstPaise:igst})).run();
-          return json({created:true,id,subtotalPaise:subtotal,cgstPaise:cgst,sgstPaise:sgst,igstPaise:igst,taxPaise:tax,totalPaise:total,gstType,placeOfSupply:place},201,cors);
+          await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,kind+".invoice.created","business_invoice",id,JSON.stringify({invoiceNumber,totalPaise:total,cgstPaise:cgst,sgstPaise:sgst,igstPaise:igst})).run();
+          return json({created:true,id,invoiceNumber,subtotalPaise:subtotal,cgstPaise:cgst,sgstPaise:sgst,igstPaise:igst,taxPaise:tax,totalPaise:total,gstType,placeOfSupply:place},201,cors);
         }
       }
       if(resource==="payments"){
-        if(request.method==="GET"){const r=await env.DB.prepare("SELECT p.id,p.invoice_id AS invoiceId,i.invoice_number AS invoiceNumber,i.party_name AS partyName,p.payment_date AS paymentDate,p.amount_paise AS amountPaise,p.method,p.reference FROM business_invoice_payments p JOIN business_invoices i ON i.id=p.invoice_id AND i.tenant_id=p.tenant_id WHERE p.tenant_id=? AND i.invoice_type=? ORDER BY p.payment_date DESC LIMIT 300").bind(tenantId,kind).all();return json({payments:r.results??[]},200,cors);}
-        if(request.method==="POST"){let b:{invoiceId?:string;paymentDate?:string;amountPaise?:number;method?:string;reference?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!b.invoiceId||!/^\d{4}-\d{2}-\d{2}$/.test(b.paymentDate||"")||!Number.isSafeInteger(b.amountPaise)||b.amountPaise!<=0||!["cash","bank","upi","card","cheque","other"].includes(b.method||""))return json({error:"Invoice, date, amount and method required"},400,cors);const inv=await env.DB.prepare("SELECT id,total_paise AS total,paid_paise AS paid,status FROM business_invoices WHERE id=? AND tenant_id=? AND invoice_type=?").bind(b.invoiceId,tenantId,kind).first<{id:string;total:number;paid:number;status:string}>();if(!inv||inv.status==="cancelled")return json({error:"Invoice not found"},404,cors);if(b.amountPaise!>inv.total-inv.paid)return json({error:"Payment exceeds outstanding balance"},400,cors);const id=crypto.randomUUID(),paid=inv.paid+b.amountPaise!,status=paid===inv.total?"paid":"partial";await env.DB.batch([env.DB.prepare("INSERT INTO business_invoice_payments (id,tenant_id,invoice_id,payment_date,amount_paise,method,reference,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,inv.id,b.paymentDate,b.amountPaise,b.method,b.reference?.trim()||null,auth.claims.sub),env.DB.prepare("UPDATE business_invoices SET paid_paise=?,status=? WHERE id=? AND tenant_id=?").bind(paid,status,inv.id,tenantId)]);await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,kind+".payment.received","business_invoice_payment",id,JSON.stringify({invoiceId:inv.id,amountPaise:b.amountPaise})).run();return json({created:true,id,paidPaise:paid,status},201,cors);}
+        if(request.method==="GET"){const r=await env.DB.prepare("SELECT p.id,gc.code AS receiptNumber,p.invoice_id AS invoiceId,i.invoice_number AS invoiceNumber,i.party_name AS partyName,p.payment_date AS paymentDate,p.amount_paise AS amountPaise,p.method,p.reference FROM business_invoice_payments p JOIN business_invoices i ON i.id=p.invoice_id AND i.tenant_id=p.tenant_id LEFT JOIN generated_codes gc ON gc.record_id=p.id AND gc.tenant_id=p.tenant_id AND gc.entity_key=i.invoice_type || '_payment_receipt' WHERE p.tenant_id=? AND i.invoice_type=? ORDER BY p.payment_date DESC LIMIT 300").bind(tenantId,kind).all();return json({payments:r.results??[]},200,cors);}
+        if(request.method==="POST"){let b:{invoiceId?:string;paymentDate?:string;amountPaise?:number;method?:string;reference?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!b.invoiceId||!/^\d{4}-\d{2}-\d{2}$/.test(b.paymentDate||"")||!Number.isSafeInteger(b.amountPaise)||b.amountPaise!<=0||!["cash","bank","upi","card","cheque","other"].includes(b.method||""))return json({error:"Invoice, date, amount and method required"},400,cors);const inv=await env.DB.prepare("SELECT id,total_paise AS total,paid_paise AS paid,status FROM business_invoices WHERE id=? AND tenant_id=? AND invoice_type=?").bind(b.invoiceId,tenantId,kind).first<{id:string;total:number;paid:number;status:string}>();if(!inv||inv.status==="cancelled")return json({error:"Invoice not found"},404,cors);if(b.amountPaise!>inv.total-inv.paid)return json({error:"Payment exceeds outstanding balance"},400,cors);const id=crypto.randomUUID(),paid=inv.paid+b.amountPaise!,status=paid===inv.total?"paid":"partial";let generatedReceipt:{code:string;reservation:unknown};try{generatedReceipt=await prepareGeneratedCode(env,tenantId,auth.claims.sub,kind+"_payment_receipt",kind,kind.toUpperCase()+" Payment Receipt",id);}catch(error){return json({error:error instanceof Error?error.message:"Receipt code generation failed"},409,cors);}await env.DB.batch([generatedReceipt.reservation,env.DB.prepare("INSERT INTO business_invoice_payments (id,tenant_id,invoice_id,payment_date,amount_paise,method,reference,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,inv.id,b.paymentDate,b.amountPaise,b.method,b.reference?.trim()||null,auth.claims.sub),env.DB.prepare("UPDATE business_invoices SET paid_paise=?,status=? WHERE id=? AND tenant_id=?").bind(paid,status,inv.id,tenantId)]);await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,kind+".payment.received","business_invoice_payment",id,JSON.stringify({invoiceId:inv.id,receiptNumber:generatedReceipt.code,amountPaise:b.amountPaise})).run();return json({created:true,id,receiptNumber:generatedReceipt.code,paidPaise:paid,status},201,cors);}
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -804,8 +906,7 @@ export default {
       if(resource==="requisitions"&&request.method==="POST"){
         let b:{department?:string;neededBy?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
         if(!b.department?.trim()||b.department.length>100||(b.neededBy&&!/^\d{4}-\d{2}-\d{2}$/.test(b.neededBy)))return json({error:"Department and valid required date required"},400,cors);
-        const id=crypto.randomUUID(),no="PR-"+Date.now().toString(36).toUpperCase();await env.DB.prepare("INSERT INTO procurement_requisitions (id,tenant_id,requisition_no,requested_by,needed_by,department,notes) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,no,auth.claims.sub,b.neededBy||null,b.department.trim(),b.notes?.trim()||null).run();
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.requisition.created","procurement_requisition",id,JSON.stringify({requisitionNo:no})).run();return json({created:true,id,requisitionNo:no},201,cors);
+        const id=crypto.randomUUID();let generated:Awaited<ReturnType<typeof prepareGeneratedCode>>;try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"procurement_requisition","procurement","Purchase Requisition",id);await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO procurement_requisitions (id,tenant_id,requisition_no,requested_by,needed_by,department,notes) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,auth.claims.sub,b.neededBy||null,b.department.trim(),b.notes?.trim()||null),env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.requisition.created","procurement_requisition",id,JSON.stringify({requisitionNo:generated.code}))]);}catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"Requisition code generation is disabled"},409,cors);return json({error:"Requisition could not be saved with its generated code"},409,cors);}return json({created:true,id,requisitionNo:generated.code},201,cors);
       }
       if(resource==="orders"&&request.method==="POST"){
         let b:{vendorId?:string;productId?:string;quantity?:number;unitPricePaise?:number;poNumber?:string;orderDate?:string;expectedDate?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
@@ -813,8 +914,7 @@ export default {
         const [vendor,product]=await Promise.all([env.DB.prepare("SELECT id FROM purchase_vendors WHERE id=? AND tenant_id=? AND status='active'").bind(b.vendorId,tenantId).first(),env.DB.prepare("SELECT id FROM inventory_products WHERE id=? AND tenant_id=? AND status='active'").bind(b.productId,tenantId).first()]);
         if(!vendor||!product)return json({error:"Vendor or product not found in this company"},404,cors);
         const total=Math.round(b.quantity!*b.unitPricePaise!);if(!Number.isSafeInteger(total)||total<=0)return json({error:"Invalid order total"},400,cors);
-        const id=crypto.randomUUID(),itemId=crypto.randomUUID();try{await env.DB.batch([env.DB.prepare("INSERT INTO procurement_orders (id,tenant_id,po_number,vendor_id,order_date,expected_date,total_paise,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.poNumber.trim(),b.vendorId,b.orderDate,b.expectedDate||null,total,b.notes?.trim()||null,auth.claims.sub),env.DB.prepare("INSERT INTO procurement_order_items (id,tenant_id,order_id,product_id,description,quantity,unit_price_paise) VALUES (?,?,?,?,?,?,?)").bind(itemId,tenantId,id,b.productId,"Purchase item",b.quantity,b.unitPricePaise)]);}catch{return json({error:"Duplicate PO number or save failed"},409,cors);}
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.order.created","procurement_order",id,JSON.stringify({poNumber:b.poNumber,totalPaise:total})).run();return json({created:true,id,totalPaise:total},201,cors);
+        const id=crypto.randomUUID(),itemId=crypto.randomUUID();let generated:Awaited<ReturnType<typeof prepareGeneratedCode>>;try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"procurement_order","procurement","Purchase Order",id);await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO procurement_orders (id,tenant_id,po_number,vendor_id,order_date,expected_date,total_paise,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,b.vendorId,b.orderDate,b.expectedDate||null,total,b.notes?.trim()||null,auth.claims.sub),env.DB.prepare("INSERT INTO procurement_order_items (id,tenant_id,order_id,product_id,description,quantity,unit_price_paise) VALUES (?,?,?,?,?,?,?)").bind(itemId,tenantId,id,b.productId,"Purchase item",b.quantity,b.unitPricePaise),env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.order.created","procurement_order",id,JSON.stringify({poNumber:generated.code,totalPaise:total}))]);}catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"Purchase order code generation is disabled"},409,cors);return json({error:"Purchase order could not be saved with its generated code"},409,cors);}return json({created:true,id,poNumber:generated.code,totalPaise:total},201,cors);
       }
       if(resource==="orders"&&recordId&&action&&request.method==="POST"){
         const next=action==="approve"?"approved":"rejected",result=await env.DB.prepare("UPDATE procurement_orders SET status=?,approved_by=?,approved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=? AND status='pending_approval'").bind(next,auth.claims.sub,recordId,tenantId).run();
@@ -826,11 +926,10 @@ export default {
         if(!b.orderId||!b.warehouseId||!b.grnNumber?.trim()||!/^\d{4}-\d{2}-\d{2}$/.test(b.receivedDate||"")||!b.items?.length||b.items.length>100)return json({error:"Order, warehouse, GRN number, date and received items required"},400,cors);
         const [order,warehouse]=await Promise.all([env.DB.prepare("SELECT id,status FROM procurement_orders WHERE id=? AND tenant_id=?").bind(b.orderId,tenantId).first<{id:string;status:string}>(),env.DB.prepare("SELECT id FROM inventory_warehouses WHERE id=? AND tenant_id=? AND status='active'").bind(b.warehouseId,tenantId).first()]);
         if(!order||!["approved","part_received"].includes(order.status)||!warehouse)return json({error:"Approved order or warehouse not found"},404,cors);
-        const id=crypto.randomUUID(),stmts=[env.DB.prepare("INSERT INTO procurement_grns (id,tenant_id,grn_number,order_id,warehouse_id,received_date,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,b.grnNumber.trim(),b.orderId,b.warehouseId,b.receivedDate,auth.claims.sub)];
+        const id=crypto.randomUUID();let generated:Awaited<ReturnType<typeof prepareGeneratedCode>>;try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"procurement_grn","procurement","Goods Receipt Note",id,b.warehouseId);}catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"GRN code generation is disabled"},409,cors);return json({error:"GRN code could not be generated"},409,cors);}const stmts=[generated.reservation,env.DB.prepare("INSERT INTO procurement_grns (id,tenant_id,grn_number,order_id,warehouse_id,received_date,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,b.orderId,b.warehouseId,b.receivedDate,auth.claims.sub)];
         for(const item of b.items){if(!item.productId||!Number.isFinite(item.quantity)||item.quantity!<=0)return json({error:"Invalid received item quantity"},400,cors);const oi=await env.DB.prepare("SELECT id,quantity,received_quantity AS received FROM procurement_order_items WHERE order_id=? AND tenant_id=? AND product_id=?").bind(b.orderId,tenantId,item.productId).first<{id:string;quantity:number;received:number}>();if(!oi||item.quantity!>oi.quantity-oi.received)return json({error:"Received quantity exceeds remaining PO quantity"},409,cors);stmts.push(env.DB.prepare("INSERT INTO procurement_grn_items (id,tenant_id,grn_id,order_item_id,quantity) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,id,oi.id,item.quantity),env.DB.prepare("UPDATE procurement_order_items SET received_quantity=received_quantity+? WHERE id=? AND tenant_id=?").bind(item.quantity,oi.id,tenantId),env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,item.productId,b.warehouseId,"in",item.quantity,0,b.grnNumber.trim(),auth.claims.sub));}
         stmts.push(env.DB.prepare("UPDATE procurement_orders SET status=CASE WHEN NOT EXISTS (SELECT 1 FROM procurement_order_items WHERE order_id=? AND received_quantity<quantity) THEN 'received' ELSE 'part_received' END WHERE id=? AND tenant_id=?").bind(b.orderId,b.orderId,tenantId));
-        try{await env.DB.batch(stmts);}catch{return json({error:"GRN could not be saved; check duplicate number or quantities"},409,cors);}
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.grn.created","procurement_grn",id,JSON.stringify({orderId:b.orderId,items:b.items})).run();return json({created:true,id},201,cors);
+        stmts.push(env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.grn.created","procurement_grn",id,JSON.stringify({orderId:b.orderId,items:b.items,grnNumber:generated.code})));try{await env.DB.batch(stmts);}catch{return json({error:"GRN could not be saved; check duplicate number or quantities"},409,cors);}return json({created:true,id,grnNumber:generated.code},201,cors);
       }
       if(resource==="returns"&&request.method==="POST"){
         let b:{grnId?:string;productId?:string;warehouseId?:string;returnNumber?:string;quantity?:number;returnDate?:string;reason?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
@@ -839,8 +938,7 @@ export default {
         const [received,stock]=await Promise.all([env.DB.prepare("SELECT COALESCE(SUM(gi.quantity),0) AS qty FROM procurement_grn_items gi JOIN procurement_order_items oi ON oi.id=gi.order_item_id WHERE gi.grn_id=? AND gi.tenant_id=? AND oi.product_id=?").bind(b.grnId,tenantId,b.productId).first<{qty:number}>(),env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN movement_type IN ('opening','in','transfer_in') THEN quantity ELSE -quantity END),0) AS qty FROM inventory_stock_movements WHERE tenant_id=? AND product_id=? AND warehouse_id=?").bind(tenantId,b.productId,b.warehouseId).first<{qty:number}>()]);
         const already=await env.DB.prepare("SELECT COALESCE(SUM(quantity),0) AS qty FROM procurement_returns WHERE grn_id=? AND tenant_id=? AND product_id=?").bind(b.grnId,tenantId,b.productId).first<{qty:number}>();
         if((received?.qty??0)-(already?.qty??0)<b.quantity!||(stock?.qty??0)<b.quantity!)return json({error:"Return quantity exceeds received or available stock"},409,cors);
-        const id=crypto.randomUUID();try{await env.DB.batch([env.DB.prepare("INSERT INTO procurement_returns (id,tenant_id,return_number,grn_id,product_id,warehouse_id,quantity,return_date,reason,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.returnNumber.trim(),b.grnId,b.productId,b.warehouseId,b.quantity,b.returnDate,b.reason.trim(),auth.claims.sub),env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,b.productId,b.warehouseId,"out",b.quantity,0,b.returnNumber.trim(),b.reason.trim(),auth.claims.sub)]);}catch{return json({error:"Purchase return could not be recorded"},409,cors);}
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.return.created","procurement_return",id,JSON.stringify({productId:b.productId,quantity:b.quantity})).run();return json({created:true,id},201,cors);
+        const id=crypto.randomUUID();let generated:Awaited<ReturnType<typeof prepareGeneratedCode>>;try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"procurement_return","procurement","Purchase Return",id,b.warehouseId);await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO procurement_returns (id,tenant_id,return_number,grn_id,product_id,warehouse_id,quantity,return_date,reason,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,b.grnId,b.productId,b.warehouseId,b.quantity,b.returnDate,b.reason.trim(),auth.claims.sub),env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,b.productId,b.warehouseId,"out",b.quantity,0,generated.code,b.reason.trim(),auth.claims.sub),env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"procurement.return.created","procurement_return",id,JSON.stringify({productId:b.productId,quantity:b.quantity,returnNumber:generated.code}))]);}catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"Purchase return code generation is disabled"},409,cors);return json({error:"Purchase return could not be recorded with its generated code"},409,cors);}return json({created:true,id,returnNumber:generated.code},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -859,8 +957,7 @@ export default {
         const title=b.title?.trim()||"",contact=b.contactName?.trim()||"",source=b.source||"other",value=b.valuePaise??0;
         if(title.length<2||title.length>180||!contact||contact.length>120||!["website","referral","social","campaign","cold_call","other"].includes(source)||!Number.isSafeInteger(value)||value<0||(b.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email)))return json({error:"Valid opportunity, contact, source and value required"},400,cors);
         if(b.nextFollowUp&&!/^\d{4}-\d{2}-\d{2}$/.test(b.nextFollowUp))return json({error:"Invalid follow-up date"},400,cors);
-        const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO crm_leads (id,tenant_id,title,company_name,contact_name,email,phone,source,value_paise,next_follow_up,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,title,b.companyName?.trim()||null,contact,b.email?.trim()||null,b.phone?.trim()||null,source,value,b.nextFollowUp||null,b.notes?.trim()||null,auth.claims.sub).run();
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.lead.created","crm_lead",id,JSON.stringify({title,source,valuePaise:value})).run();return json({created:true,id},201,cors);
+        const id=crypto.randomUUID();let generated:Awaited<ReturnType<typeof prepareGeneratedCode>>;try{generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"crm_lead","crm","CRM Lead",id);await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO crm_leads (id,tenant_id,title,company_name,contact_name,email,phone,source,value_paise,next_follow_up,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,title,b.companyName?.trim()||null,contact,b.email?.trim()||null,b.phone?.trim()||null,source,value,b.nextFollowUp||null,b.notes?.trim()||null,auth.claims.sub),env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.lead.created","crm_lead",id,JSON.stringify({title,source,valuePaise:value,leadCode:generated.code}))]);}catch(error){if(error instanceof Error&&error.message==="AUTO_CODE_DISABLED")return json({error:"CRM lead code generation is disabled"},409,cors);return json({error:"CRM lead could not be saved with its generated code"},409,cors);}return json({created:true,id,leadCode:generated.code},201,cors);
       }
       if(resource==="leads"&&recordId&&request.method==="PATCH"){
         let b:{stage?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
@@ -896,18 +993,30 @@ export default {
         try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
         const id=crypto.randomUUID();
         if(resource==="categories"){
-          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
-          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>100)return json({error:"Valid category code and name required"},400,cors);
-          try{await env.DB.prepare("INSERT INTO inventory_categories (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,code,name).run();}catch{return json({error:"Duplicate category code/name"},409,cors);}
+          const name=b.name?.trim()||"";
+          if(name.length<2||name.length>100)return json({error:"Valid category name required"},400,cors);
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_category","inventory","Inventory Category",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_categories (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,generated.code,name)]);
+            b.code=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Category code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Category could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="warehouses"){
-          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
-          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>120)return json({error:"Valid warehouse code and name required"},400,cors);
-          try{await env.DB.prepare("INSERT INTO inventory_warehouses (id,tenant_id,code,name,address) VALUES (?,?,?,?,?)").bind(id,tenantId,code,name,b.address?.trim()||null).run();}catch{return json({error:"Duplicate warehouse code"},409,cors);}
+          const name=b.name?.trim()||"";
+          if(name.length<2||name.length>120)return json({error:"Valid warehouse name required"},400,cors);
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_warehouse","inventory","Warehouse",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_warehouses (id,tenant_id,code,name,address) VALUES (?,?,?,?,?)").bind(id,tenantId,generated.code,name,b.address?.trim()||null)]);
+            b.code=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Warehouse code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Warehouse could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="products"){
-          const sku=b.sku?.trim().toUpperCase()||"",name=b.name?.trim()||"",unit=b.unit?.trim()||"pcs",reorder=b.reorderLevel??0;
-          if(!/^[A-Z0-9_-]{2,32}$/.test(sku)||name.length<2||name.length>160||unit.length>24||!Number.isFinite(reorder)||reorder<0)return json({error:"Valid SKU, product name, unit and reorder level required"},400,cors);
+          const name=b.name?.trim()||"",unit=b.unit?.trim()||"pcs",reorder=b.reorderLevel??0;
+          if(name.length<2||name.length>160||unit.length>24||!Number.isFinite(reorder)||reorder<0)return json({error:"Valid product name, unit and reorder level required"},400,cors);
           if(b.categoryId){const cat=await env.DB.prepare("SELECT id FROM inventory_categories WHERE id=? AND tenant_id=? AND status='active'").bind(b.categoryId,tenantId).first();if(!cat)return json({error:"Category not found in this company"},404,cors);}
-          try{await env.DB.prepare("INSERT INTO inventory_products (id,tenant_id,sku,name,category_id,unit,reorder_level) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,sku,name,b.categoryId||null,unit,reorder).run();}catch{return json({error:"Duplicate SKU or invalid product"},409,cors);}
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_product","inventory","Product",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_products (id,tenant_id,sku,name,category_id,unit,reorder_level) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,name,b.categoryId||null,unit,reorder)]);
+            b.sku=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Product code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Product could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="movements"){
           const qty=b.quantity,typ=b.type,unitCost=b.unitCostPaise??0;
           if(!b.productId||!b.warehouseId||!["opening","in","out"].includes(typ||"")||!Number.isFinite(qty)||!(qty!>0)||!Number.isSafeInteger(unitCost)||unitCost<0)return json({error:"Valid product, warehouse, movement, quantity and unit cost required"},400,cors);
@@ -923,7 +1032,7 @@ export default {
           return json({created:true,id},201,cors);
         }else{return json({error:"Unknown inventory resource"},404,cors);}
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory."+resource+".created","inventory_"+resource,id,JSON.stringify({code:b.code||b.sku,name:b.name})).run();
-        return json({created:true,id},201,cors);
+        return json({created:true,id,code:b.code,sku:b.sku},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -939,20 +1048,31 @@ export default {
       if (request.method === "POST") {
         let body: { employeeCode?: string; fullName?: string; email?: string; phone?: string; department?: string; designation?: string; branchId?: string; joiningDate?: string };
         try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-        const employeeCode = body.employeeCode?.trim().toUpperCase() ?? "";
         const fullName = body.fullName?.trim() ?? "";
-        if (!/^[A-Z0-9_-]{2,24}$/.test(employeeCode) || fullName.length < 2 || fullName.length > 120) return json({ error: "Provide a valid employee code and full name" }, 400, cors);
+        if (fullName.length < 2 || fullName.length > 120) return json({ error: "Provide a valid employee full name" }, 400, cors);
         if (body.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.email.trim())) return json({ error: "Provide a valid employee email" }, 400, cors);
         if (body.branchId) {
           const branch = await env.DB.prepare("SELECT id FROM branches WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(body.branchId, tenantId).first();
           if (!branch) return json({ error: "Selected branch does not belong to this company or is inactive" }, 400, cors);
         }
         const id = crypto.randomUUID();
+        let generated: Awaited<ReturnType<typeof prepareGeneratedCode>>;
         try {
-          await env.DB.prepare("INSERT INTO employees (id, tenant_id, employee_code, full_name, email, phone, department, designation, branch_id, joining_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, tenantId, employeeCode, fullName, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId || null, body.joiningDate || null, auth.claims.sub).run();
-        } catch { return json({ error: "Employee could not be saved. Check duplicate employee code and required fields." }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.created", "employee", id, JSON.stringify({ employeeCode, fullName })).run();
-        return json({ created: true, id }, 201, cors);
+          generated = await prepareGeneratedCode(env,tenantId,auth.claims.sub,"hr_employee","hr","Employee",id,body.branchId||null);
+          await env.DB.batch([
+            generated.reservation,
+            env.DB.prepare("INSERT INTO employees (id, tenant_id, employee_code, full_name, email, phone, department, designation, branch_id, joining_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(id, tenantId, generated.code, fullName, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId || null, body.joiningDate || null, auth.claims.sub),
+            env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.created", "employee", id, JSON.stringify({ employeeCode:generated.code, fullName }))
+          ]);
+        } catch (error) {
+          const message=error instanceof Error?error.message:"";
+          if(message==="AUTO_CODE_DISABLED") return json({error:"Automatic employee code generation is disabled. Enable HR Employee in Code Generation Settings."},409,cors);
+          if(message==="INVALID_BRANCH") return json({error:"Selected branch does not belong to this company or is inactive"},400,cors);
+          return json({ error: "Employee could not be saved or its code could not be generated. Retry the request." }, 409, cors);
+        }
+        return json({ created: true, id, employeeCode:generated.code }, 201, cors);
       }
       return json({ error: "Method not allowed" }, 405, cors);
     }
