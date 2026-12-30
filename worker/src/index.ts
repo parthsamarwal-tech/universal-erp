@@ -325,7 +325,7 @@ export default {
       }
     }
 
-    const moduleCatalogMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/module-catalog$/i);
+    const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
     if (moduleCatalogMatch && request.method === "GET") {
       const tenantId = moduleCatalogMatch[1];
       const moduleKey = (url.searchParams.get("module") || "").trim();
