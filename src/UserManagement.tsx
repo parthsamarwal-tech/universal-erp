@@ -4,6 +4,7 @@ import type { User } from "firebase/auth";
 type Member = { uid: string; email: string | null; role: string; status: string; createdAt: string };
 type Invitation = { id: string; email: string; role: string; status: string; createdAt: string };
 type Branch = { id: string; name: string; code: string };
+type PermissionData = { modules: string[]; actions: string[]; permissions: Record<string, Record<string, string[]>> };
 const roles = ["owner", "admin", "manager", "staff", "viewer"];
 const API = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
@@ -27,10 +28,12 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
   const [message, setMessage] = useState("");
   const [branches, setBranches] = useState<Branch[]>([]);
   const [memberBranchIds, setMemberBranchIds] = useState<Record<string, string[]>>({});
+  const [permissionData, setPermissionData] = useState<PermissionData | null>(null);
 
   async function refresh() {
     const data = await call<{ users: Member[]; invitations: Invitation[] }>(user, `/api/admin/tenants/${tenantId}/users`);
     setMembers(data.users); setInvitations(data.invitations);
+    setPermissionData(await call<PermissionData>(user, `/api/admin/tenants/${tenantId}/permissions`));
     const branchData = await call<{ branches: Branch[] }>(user, `/api/admin/tenants/${tenantId}/branches`);
     setBranches(branchData.branches);
     const assignments = await Promise.all(data.users.map(async member => {
@@ -70,6 +73,9 @@ export default function UserManagement({ user, tenantId }: { user: User; tenantI
       <button className="primary" disabled={busy}>Add / invite user</button>
     </form>
     {message && <div className="notice">{message}</div>}
+    <h3 className="subheading">Role-based permissions</h3>
+    <p className="empty">Set module-wise Read, Create, Update and Delete access. Owner and Admin retain full company administration access.</p>
+    {permissionData && <div className="permission-matrix"><div className="permission-head"><b>MODULE</b><b>ROLE</b>{permissionData.actions.map(action => <b key={action}>{action.toUpperCase()}</b>)}</div>{["manager","staff","viewer"].flatMap(roleName => permissionData.modules.map(module => <div className="permission-row" key={roleName+"-"+module}><b>{module[0].toUpperCase()+module.slice(1)}</b><span>{roleName[0].toUpperCase()+roleName.slice(1)}</span>{permissionData.actions.map(action => <label key={action}><input type="checkbox" checked={permissionData.permissions[roleName]?.[module]?.includes(action) || false} disabled={busy} onChange={e => setPermissionData(current => current ? ({...current,permissions:{...current.permissions,[roleName]:{...current.permissions[roleName],[module]:e.target.checked ? [...(current.permissions[roleName]?.[module] || []),action] : (current.permissions[roleName]?.[module] || []).filter(value => value !== action)}}}) : current)}/></label>)}</div>))}<button className="primary" disabled={busy} onClick={async () => { setBusy(true); setMessage(""); try { await call(user, `/api/admin/tenants/${tenantId}/permissions`, { method: "PUT", body: JSON.stringify({ permissions: permissionData.permissions }) }); setMessage("Role permissions saved and enforced by the API."); } catch (e) { setMessage(e instanceof Error ? e.message : "Permission save failed"); } finally { setBusy(false); } }}>Save role permissions</button></div>}
     <h3 className="subheading">Company users</h3>
     {members.length ? <div className="user-table"><div className="user-table-head"><span>USER</span><span>ROLE</span><span>STATUS</span><span>ACTION</span></div>
       {members.map(m => <div className="user-table-row" key={m.uid}><div><b>{m.email || m.uid}</b><small>{m.uid}</small></div><select aria-label={`Role for ${m.email || m.uid}`} value={m.role} disabled={busy || m.role === "owner"} onChange={e => void update(m.uid,{role:e.target.value})}>{roles.map(r=><option key={r} value={r}>{r}</option>)}</select><span className={`member-status ${m.status}`}>{m.status}</span><button className="text-button" disabled={busy || m.role === "owner"} onClick={() => void update(m.uid,{status:m.status === "active" ? "disabled" : "active"})}>{m.status === "active" ? "Disable" : "Enable"}</button></div>)}
