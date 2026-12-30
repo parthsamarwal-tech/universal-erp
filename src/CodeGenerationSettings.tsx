@@ -5,10 +5,10 @@ type Setting = { entity_key:string; module_key:string; label:string; enabled:num
 const API=(import.meta.env.VITE_API_BASE_URL||"").replace(/\/$/,"");
 const groups: Array<[string,string,string]> = [
  ["Business & Organization","business","company,branch,department,division,business_unit,financial_year,accounting_period"],
- ["Masters","masters","category,subcategory,group,type,brand,model,unit,tax,currency,country,state,city,payment_terms,credit_terms,warehouse,location"],
+ ["Masters","masters","category,subcategory,group,type,brand,model,unit,tax,currency,country,state,city,payment_terms,credit_terms,location"],
  ["CRM & Sales","crm_sales","customer,lead,contact,enquiry,quotation,sales_order,proforma_invoice,sales_invoice,delivery_challan,sales_return,credit_note,customer_receipt"],
  ["Purchase & Procurement","procurement","supplier,vendor,rfq,purchase_enquiry,purchase_order,grn,purchase_invoice,debit_note,purchase_return,purchase_payment"],
- ["Inventory & Warehouse","inventory","product,item,sku,barcode,qr_code,batch,lot,serial,rack,bin,stock_transfer,material_issue,material_receipt"],
+ ["Inventory & Warehouse","inventory","product,item,sku,barcode,qr_code,batch,lot,serial,warehouse,rack,bin,stock_transfer,material_issue,material_receipt"],
  ["Manufacturing","manufacturing","bom,production_order,job_card,work_order,machine,process,job_work,material_consumption,finished_goods"],
  ["Finance & Accounting","finance","ledger,account,voucher,journal,receipt,payment,contra,expense,cost_centre,bank_transaction"],
  ["HR & Payroll","hr","employee,candidate,designation,attendance,leave_application,payroll,salary_slip,loan,reimbursement"],
