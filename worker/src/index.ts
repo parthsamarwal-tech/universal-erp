@@ -129,7 +129,22 @@ async function sendGmailInvitation(env: Env, recipient: string, role: string, co
 }
 
 
-export default {
+
+type CodeSetting = { id:string; tenant_id:string; entity_key:string; module_key:string; submodule_key:string|null; label:string; enabled:number; prefix:string; suffix:string; module_prefix:string; company_prefix:string; branch_prefix:string; include_year:"none"|"calendar"|"financial"; date_format:string; separator:string; padding:number; reset_frequency:"never"|"daily"|"monthly"|"yearly"|"financial_year"; custom_pattern:string|null; allow_manual_override:number };
+function codeDateParts(now:Date, frequency:string, includeYear:string, dateFormat:string) {
+ const yyyy=String(now.getUTCFullYear()),mm=String(now.getUTCMonth()+1).padStart(2,"0"),dd=String(now.getUTCDate()).padStart(2,"0");
+ const fyStart=now.getUTCMonth()>=3?now.getUTCFullYear():now.getUTCFullYear()-1,fy=String(fyStart)+"-"+String((fyStart+1)%100).padStart(2,"0");
+ const scope=frequency==="daily"?yyyy+mm+dd:frequency==="monthly"?yyyy+mm:frequency==="yearly"?yyyy:frequency==="financial_year"?fy:"all";
+ const year=includeYear==="financial"?fy:includeYear==="calendar"?yyyy:"";
+ const date=dateFormat.replace(/YYYY/g,yyyy).replace(/YY/g,yyyy.slice(-2)).replace(/MM/g,mm).replace(/DD/g,dd);
+ return {scope,year,date};
+}
+function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:string;year:string;date:string}) {
+ const serial=String(n).padStart(s.padding,"0"),v:Record<string,string>={prefix:s.prefix,module:s.module_prefix,company:t.company,branch:t.branch,year:t.year,date:t.date,sequence:serial,suffix:s.suffix};
+ if(s.custom_pattern)return s.custom_pattern.replace(/\{(prefix|module|company|branch|year|date|sequence|suffix)\}/g,(_m,k:string)=>v[k]??"");
+ return [s.prefix,s.module_prefix,t.company,t.branch,t.year,t.date,serial,s.suffix].filter(Boolean).join(s.separator);
+}
+\nexport default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
     // Keep the production Pages origin explicitly allowlisted; normalize dashboard values
@@ -326,7 +341,45 @@ export default {
       }
     }
 
-    const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
+
+    const codeSettingsMatch=url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/code-generation\\/settings$/i);
+    if(codeSettingsMatch && request.method==="GET"){
+      const rows=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? ORDER BY module_key,entity_key").bind(codeSettingsMatch[1]).all<CodeSetting>();
+      return json({settings:rows.results??[]},200,cors);
+    }
+    if(codeSettingsMatch && request.method==="PUT"){
+      let body:{settings?:Array<Partial<CodeSetting>>};try{body=await request.json() as {settings?:Array<Partial<CodeSetting>>};}catch{return json({error:"Invalid JSON body"},400,cors);}
+      if(!Array.isArray(body.settings)||body.settings.length>500)return json({error:"settings must be an array (maximum 500)"},400,cors);
+      const statements=[];
+      for(const x of body.settings){
+        const entity=String(x.entity_key??"").trim().toLowerCase(),label=String(x.label??"").trim(),module=String(x.module_key??"").trim().toLowerCase(),sep=String(x.separator??"-"),padding=Number(x.padding??6),reset=String(x.reset_frequency??"never"),year=String(x.include_year??"none"),pattern=x.custom_pattern==null?null:String(x.custom_pattern);
+        if(!/^[a-z][a-z0-9_]{1,79}$/.test(entity)||!label||label.length>120||!module||module.length>80||sep.length>3||!Number.isInteger(padding)||padding<1||padding>18||!["never","daily","monthly","yearly","financial_year"].includes(reset)||!["none","calendar","financial"].includes(year)||(pattern&&pattern.length>160))return json({error:"Invalid code-generation setting",entity},400,cors);
+        const existing=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?").bind(codeSettingsMatch[1],entity).first<CodeSetting>();
+        const id=existing?.id??crypto.randomUUID(),enabled=x.enabled===0?0:1,allow=x.allow_manual_override===1?1:0;
+        const vals=[enabled,String(x.prefix??""),String(x.suffix??""),String(x.module_prefix??""),String(x.company_prefix??""),String(x.branch_prefix??""),year,String(x.date_format??""),sep,padding,reset,pattern,allow];
+        if(vals.slice(1,6).some(v=>String(v).length>24)||String(x.date_format??"").length>24)return json({error:"Code format component is too long"},400,cors);
+        statements.push(env.DB.prepare(`INSERT INTO code_generation_settings (id,tenant_id,entity_key,module_key,submodule_key,label,enabled,prefix,suffix,module_prefix,company_prefix,branch_prefix,include_year,date_format,separator,padding,reset_frequency,custom_pattern,allow_manual_override,updated_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,entity_key) DO UPDATE SET module_key=excluded.module_key,submodule_key=excluded.submodule_key,label=excluded.label,enabled=excluded.enabled,prefix=excluded.prefix,suffix=excluded.suffix,module_prefix=excluded.module_prefix,company_prefix=excluded.company_prefix,branch_prefix=excluded.branch_prefix,include_year=excluded.include_year,date_format=excluded.date_format,separator=excluded.separator,padding=excluded.padding,reset_frequency=excluded.reset_frequency,custom_pattern=excluded.custom_pattern,allow_manual_override=excluded.allow_manual_override,updated_by=excluded.updated_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(id,codeSettingsMatch[1],entity,module,x.submodule_key??null,label,...vals.slice(0,12),auth.claims.sub));
+        statements.push(env.DB.prepare("INSERT INTO code_generation_audit (id,tenant_id,entity_key,action,actor_uid,before_json,after_json) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),codeSettingsMatch[1],entity,"settings.updated",auth.claims.sub,existing?JSON.stringify(existing):null,JSON.stringify(x)));
+      }
+      if(statements.length)await env.DB.batch(statements);
+      return json({updated:true,count:body.settings.length},200,cors);
+    }
+    const codeGenerateMatch=url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/code-generation\\/([a-z][a-z0-9_]{1,79})\\/generate$/i);
+    if(codeGenerateMatch && request.method==="POST"){
+      let body:{branchId?:string};try{body=await request.json() as {branchId?:string};}catch{return json({error:"Invalid JSON body"},400,cors);}
+      const tenantId=codeGenerateMatch[1],entity=codeGenerateMatch[2],setting=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?").bind(tenantId,entity).first<CodeSetting>();
+      if(!setting||!setting.enabled)return json({error:"Code generation is not configured or disabled"},409,cors);
+      let branchId:string|null=null,branchCode="";
+      if(body.branchId){const b=await env.DB.prepare("SELECT id,code FROM branches WHERE id=? AND tenant_id=? AND status='active'").bind(body.branchId,tenantId).first<{id:string;code:string}>();if(!b)return json({error:"Invalid branch for this company"},400,cors);branchId=b.id;branchCode=b.code;}
+      const p=codeDateParts(new Date(),setting.reset_frequency,setting.include_year,setting.date_format),scope=(setting.reset_frequency==="never"?"all":p.scope)+(branchId?":branch:"+branchId:"");
+      const seq=await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id,entity_key,scope_key,next_value) VALUES (?,?,?,2) ON CONFLICT(tenant_id,entity_key,scope_key) DO UPDATE SET next_value=code_generation_sequences.next_value+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value-1 AS allocated").bind(tenantId,entity,scope).first<{allocated:number}>();
+      if(!seq?.allocated)return json({error:"Sequence allocation failed"},503,cors);
+      const code=renderGeneratedCode(setting,seq.allocated,{company:setting.company_prefix,branch:setting.branch_prefix||branchCode,year:p.year,date:p.date}),id=crypto.randomUUID();
+      try{await env.DB.prepare("INSERT INTO generated_codes (id,tenant_id,branch_id,entity_key,scope_key,sequence_value,code,status,reserved_by) VALUES (?,?,?,?,?,?,?,'reserved',?)").bind(id,tenantId,branchId,entity,scope,seq.allocated,code,auth.claims.sub).run();}catch{return json({error:"Code reservation conflict; request a fresh code"},409,cors);}
+      return json({code,reservationId:id,entityKey:entity,sequence:seq.allocated,status:"reserved"},201,cors);
+    }
+\n    const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
     if (moduleCatalogMatch && request.method === "GET") {
       const tenantId = moduleCatalogMatch[1];
       const moduleKey = (url.searchParams.get("module") || "").trim();
