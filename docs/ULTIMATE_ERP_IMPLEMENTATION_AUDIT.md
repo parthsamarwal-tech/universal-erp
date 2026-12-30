@@ -63,3 +63,33 @@ Specification: user-provided Ultimate Master Development Prompt.
 
 ## Acceptance status
 Nothing in this tracker is declared fully complete until implementation and verification evidence is attached.
+
+
+## Phase 1 — database and tenant/branch security audit findings
+
+Static audit of the migration files and Worker source on `main` found:
+
+### Tenant isolation
+- Core tenant tables use tenant IDs and the Worker has a central active-membership check for tenant-scoped routes.
+- The source contains many tenant predicates; this is a positive baseline, but static counts are not proof that every route is safe.
+- Tenant suspension handling must be checked on all tenant-scoped routes. README itself lists tenant suspension enforcement as an outstanding security item.
+
+### Branch isolation — high-priority gap
+- `branch_members` stores user-to-branch assignments.
+- `employees.branch_id` and `erp_module_records.branch_id` exist, but their migration definitions do not declare a foreign key to a branch in the same tenant.
+- Many operational tables (attendance, leave, payroll, invoices, inventory, CRM, procurement, finance, assets and GST) do not have a branch_id column in their initial schema.
+- Worker source inspection found branch assignment endpoints, but no branch_id equality predicates in its SQL statements. This means branch assignments are not currently proven to restrict module reads/writes.
+- `branch_members` has a foreign key for (tenant_id, uid) to tenant_members, but its branch reference is only branch_id -> branches.id. A composite tenant/branch constraint is not present in the migration.
+- Do not simply add filters to all tables: first classify records as company-wide or branch-owned, then add safe branch ownership and constraints to branch-owned tables.
+
+### Required Phase 1 remediation before declaring secure
+1. Inventory every route, method, SQL statement and resource ownership model.
+2. Add tenant-consistent branch constraints (including composite uniqueness/FKs where SQLite/D1 permits) after checking existing production data for orphan/mismatched references.
+3. Define branch scope for each operational table and module; keep genuinely company-wide master data company-wide.
+4. Enforce branch authorization for list/detail/create/update/delete and nested workflow actions, including validation that submitted branch IDs belong to the current tenant and that users are assigned to them.
+5. Ensure updates/deletes verify the existing record's tenant and branch before mutation.
+6. Add tests for two branches in one tenant, cross-branch read/write denial, unassigned users, owner/admin company-wide access, and cross-tenant denial.
+7. Run read-only production diagnostics first; do not apply schema changes until a backup and migration/rollback plan is verified.
+
+### Phase 1 status
+`Audit findings documented — remediation pending`. Phase 1 is not marked complete because branch isolation has not yet been enforced or tested end-to-end.
