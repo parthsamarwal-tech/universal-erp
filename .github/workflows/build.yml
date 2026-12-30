@@ -25,6 +25,9 @@ jobs:
       - name: Test code generation engine
         run: npm test
 
+      - name: Apply all D1 migrations to local Cloudflare D1
+        run: npx wrangler d1 migrations apply universal-erp-db --local
+
       - name: Test D1 code allocation and tenant isolation
         run: python3 -m unittest discover -s worker/tests -p 'test_*.py' -v
 
