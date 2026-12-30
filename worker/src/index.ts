@@ -653,9 +653,19 @@ export default {
         if(!body.employeeId||![basic,allowances,deductions].every(x=>Number.isSafeInteger(x)&&x>=0)||basic===undefined||basic+allowances-deductions<0)return json({error:"Enter valid salary amounts; net salary cannot be negative"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
-        await env.DB.prepare("INSERT INTO employee_salary_structures (id,tenant_id,employee_id,basic_paise,allowances_paise,deductions_paise,created_by) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id) DO UPDATE SET basic_paise=excluded.basic_paise,allowances_paise=excluded.allowances_paise,deductions_paise=excluded.deductions_paise,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(crypto.randomUUID(),tenantId,body.employeeId,basic,allowances,deductions,auth.claims.sub).run();
+        const existingStructure=await env.DB.prepare("SELECT id,salary_structure_code AS code FROM employee_salary_structures WHERE tenant_id=? AND employee_id=?").bind(tenantId,body.employeeId).first<{id:string;code:string|null}>();
+        let salaryStructureCode=existingStructure?.code??null;
+        if(existingStructure){
+          await env.DB.prepare("UPDATE employee_salary_structures SET basic_paise=?,allowances_paise=?,deductions_paise=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?").bind(basic,allowances,deductions,existingStructure.id,tenantId).run();
+        }else{
+          const id=crypto.randomUUID();let generatedSalary:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedSalary=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"salary_structure","hr","Salary Structure",id);}
+          catch(error){return json({error:error instanceof Error?error.message:"Salary structure code generation failed"},409,cors);}
+          await env.DB.batch([generatedSalary.reservation,env.DB.prepare("INSERT INTO employee_salary_structures (id,tenant_id,employee_id,basic_paise,allowances_paise,deductions_paise,created_by,salary_structure_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,basic,allowances,deductions,auth.claims.sub,generatedSalary.code)]);
+          salaryStructureCode=generatedSalary.code;
+        }
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"salary_structure.saved","employee_salary_structure",body.employeeId,JSON.stringify({basicPaise:basic,allowancesPaise:allowances,deductionsPaise:deductions})).run();
-        return json({saved:true},200,cors);
+        return json({saved:true,salaryStructureCode},200,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
