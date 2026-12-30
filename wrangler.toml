@@ -12,5 +12,17 @@ database_name = "universal-erp-db"
 database_id = "56b06bea-e8fc-49c4-80fc-74ced4ae8e62"
 migrations_dir = "migrations"
 
+# Isolated Cloudflare Builds / Preview environment.
+# Keep this database separate from production.
+[previews.vars]
+ALLOWED_ORIGIN = "https://universal-erp-frontend.pages.dev"
+FIREBASE_PROJECT_ID = "universal-erp-af04d"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "universal-erp-preview-db"
+database_id = "3a00d659-04df-4c35-9f37-cf4589595cf4"
+migrations_dir = "migrations"
+
 # Configure the following as Worker secrets, never in this file:
 # npx wrangler secret put SUPER_ADMIN_BOOTSTRAP_KEY
