@@ -440,14 +440,30 @@ export default {
         if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
         const validationError = await validateRecordData(moduleKey, screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        const id = crypto.randomUUID();
+        // Module records receive their permanent code on the server; client-supplied codes are ignored.
+        const entityKey = screenKey.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+        const setting = await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id = ? AND entity_key = ? AND enabled = 1")
+          .bind(tenantId, entityKey).first<CodeSetting>();
+        if (!setting) return json({ error: `Automatic code generation is not enabled for screen "${screenKey}". Configure entity "${entityKey}" in Universal Code Generation settings first.` }, 409, cors);
+        const branchCode = "";
+        const parts = codeDateParts(new Date(), setting.reset_frequency, setting.include_year, setting.date_format);
+        const scope = setting.reset_frequency === "never" ? "all" : parts.scope;
+        const sequence = await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id, entity_key, scope_key, next_value) VALUES (?, ?, ?, 2) ON CONFLICT(tenant_id, entity_key, scope_key) DO UPDATE SET next_value = code_generation_sequences.next_value + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value - 1 AS allocated")
+          .bind(tenantId, entityKey, scope).first<{allocated:number}>();
+        if (!sequence?.allocated) return json({ error: "Automatic code allocation failed; retry the request." }, 503, cors);
+        const code = renderGeneratedCode(setting, sequence.allocated, { company: setting.company_prefix, branch: setting.branch_prefix || branchCode, year: parts.year, date: parts.date });
+        const id = crypto.randomUUID(), reservationId = crypto.randomUUID();
         try {
-          await env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(id, tenantId, moduleKey, screenKey, body.recordCode?.trim() || null, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub).run();
-        } catch { return json({ error: "Unable to create record. Check duplicate code and field values." }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey})).run();
-        return json({ created: true, id }, 201, cors);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO generated_codes (id, tenant_id, entity_key, scope_key, sequence_value, code, record_id, status, reserved_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'assigned', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+              .bind(reservationId, tenantId, entityKey, scope, sequence.allocated, code, id, auth.claims.sub),
+            env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(id, tenantId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
+            env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey,recordCode:code,codeReservationId:reservationId}))
+          ]);
+        } catch { return json({ error: "Unable to create record or assign its generated code. Retry to obtain a new code." }, 409, cors); }
+        return json({ created: true, id, recordCode: code, codeReservationId: reservationId }, 201, cors);
       }
       if (recordId && request.method === "PUT") {
         let body: { data?:unknown; recordCode?:string; remarks?:string; status?:string };
