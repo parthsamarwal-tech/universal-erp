@@ -7,6 +7,7 @@ import AttendanceManagement from "./AttendanceManagement";
 import PayrollManagement from "./PayrollManagement";
 import FinanceManagement from "./FinanceManagement";
 import SalesPurchaseManagement from "./SalesPurchaseManagement";
+import InventoryManagement from "./InventoryManagement";
 
 type Tenant = { id: string; name: string; slug: string; status: "active" | "suspended"; created_at?: string; membership_role?: string };
 type Branch = { id: string; tenantId: string; name: string; code: string; address?: string | null; status: string };
@@ -227,6 +228,7 @@ export default function App() {
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <PayrollManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <FinanceManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <SalesPurchaseManagement user={user} tenantId={selected} />}
+        {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <InventoryManagement user={user} tenantId={selected} />}
         <section id="user-management" className="user-management-anchor">{selected && user ? <UserManagement user={user} tenantId={selected} /> : <article className="panel"><div className="panel-heading"><div><h2>User management</h2><p>Select a company first to manage its users and access.</p></div><span className="module-icon c4">♙</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className="tenant-row" key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span></div>) : <p className="empty">Create a company before adding users.</p>}</div></article>}</section>
       </>}
       <footer>Universal ERP · {role === "super_admin" ? "Super Admin" : "Company Admin"} workspace · Firebase + Cloudflare D1</footer>
