@@ -417,6 +417,10 @@ export default {
     const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
     if (moduleRecordsMatch) {
       const tenantId = moduleRecordsMatch[1];
+      if (request.method !== "GET" && !isSuperAdmin) {
+        const writer = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
+        if (!writer || !["owner", "admin"].includes(writer.role)) return json({ error: "Only company owners and admins can create, update, or delete module records" }, 403, cors);
+      }
       const recordId = moduleRecordsMatch[2];
       const validateRecordData = async (moduleKey: string, screenKey: string, data: unknown): Promise<string | null> => {
         if (!data || typeof data !== "object" || Array.isArray(data)) return "Record data must be an object";
