@@ -610,7 +610,7 @@ export default {
     if (leaveMatch) {
       const tenantId=leaveMatch[1]; const leaveId=leaveMatch[2];
       if(request.method==="GET"){
-        const rows=await env.DB.prepare("SELECT l.id,l.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,l.leave_type AS leaveType,l.start_date AS startDate,l.end_date AS endDate,l.reason,l.status,l.review_note AS reviewNote,l.created_at AS createdAt FROM leave_requests l JOIN employees e ON e.id=l.employee_id AND e.tenant_id=l.tenant_id WHERE l.tenant_id=? ORDER BY l.created_at DESC LIMIT 200").bind(tenantId).all();
+        const rows=await env.DB.prepare("SELECT l.id,l.leave_code AS leaveCode,l.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,l.leave_type AS leaveType,l.start_date AS startDate,l.end_date AS endDate,l.reason,l.status,l.review_note AS reviewNote,l.created_at AS createdAt FROM leave_requests l JOIN employees e ON e.id=l.employee_id AND e.tenant_id=l.tenant_id WHERE l.tenant_id=? ORDER BY l.created_at DESC LIMIT 200").bind(tenantId).all();
         return json({leaves:rows.results??[]},200,cors);
       }
       if(request.method==="POST"&&!leaveId){
@@ -643,7 +643,7 @@ export default {
     if (payrollSalaryMatch) {
       const tenantId=payrollSalaryMatch[1];
       if(request.method==="GET"){
-        const rows=await env.DB.prepare("SELECT s.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise,s.updated_at AS updatedAt FROM employee_salary_structures s JOIN employees e ON e.id=s.employee_id AND e.tenant_id=s.tenant_id WHERE s.tenant_id=? ORDER BY e.full_name").bind(tenantId).all();
+        const rows=await env.DB.prepare("SELECT s.employee_id AS employeeId,s.salary_structure_code AS salaryStructureCode,e.employee_code AS employeeCode,e.full_name AS fullName,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise,s.updated_at AS updatedAt FROM employee_salary_structures s JOIN employees e ON e.id=s.employee_id AND e.tenant_id=s.tenant_id WHERE s.tenant_id=? ORDER BY e.full_name").bind(tenantId).all();
         return json({salaries:rows.results??[]},200,cors);
       }
       if(request.method==="POST"){
@@ -1011,7 +1011,7 @@ export default {
       if(resource==="overview"&&request.method==="GET"){
         const [leads,activities]=await Promise.all([
           env.DB.prepare("SELECT id,title,company_name AS companyName,contact_name AS contactName,email,phone,source,stage,value_paise AS valuePaise,next_follow_up AS nextFollowUp,notes,created_at AS createdAt FROM crm_leads WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(tenantId).all(),
-          env.DB.prepare("SELECT a.id,a.lead_id AS leadId,l.title AS leadTitle,a.activity_type AS activityType,a.subject,a.activity_date AS activityDate,a.notes FROM crm_activities a JOIN crm_leads l ON l.id=a.lead_id AND l.tenant_id=a.tenant_id WHERE a.tenant_id=? ORDER BY a.activity_date DESC LIMIT 200").bind(tenantId).all()
+          env.DB.prepare("SELECT a.id,a.activity_code AS activityCode,a.lead_id AS leadId,l.title AS leadTitle,a.activity_type AS activityType,a.subject,a.activity_date AS activityDate,a.notes FROM crm_activities a JOIN crm_leads l ON l.id=a.lead_id AND l.tenant_id=a.tenant_id WHERE a.tenant_id=? ORDER BY a.activity_date DESC LIMIT 200").bind(tenantId).all()
         ]);return json({leads:leads.results??[],activities:activities.results??[]},200,cors);
       }
       if(resource==="leads"&&request.method==="POST"){
