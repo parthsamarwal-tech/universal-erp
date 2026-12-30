@@ -145,6 +145,34 @@ function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:str
  return [s.prefix,s.module_prefix,t.company,t.branch,t.year,t.date,serial,s.suffix].filter(Boolean).join(s.separator);
 }
 
+async function prepareGeneratedCode(env:Env,tenantId:string,actorUid:string,entityKey:string,moduleKey:string,label:string,recordId:string,branchId:string|null=null) {
+ await env.DB.prepare(`INSERT INTO code_generation_settings
+  (id,tenant_id,entity_key,module_key,label,enabled,prefix,separator,padding,reset_frequency,include_year,updated_by)
+  VALUES (?,?,?,?,?,1,?,'-',6,'never','none',?)
+  ON CONFLICT(tenant_id,entity_key) DO NOTHING`)
+  .bind(crypto.randomUUID(),tenantId,entityKey,moduleKey,label,entityKey.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,4),actorUid).run();
+ const setting=await env.DB.prepare("SELECT * FROM code_generation_settings WHERE tenant_id=? AND entity_key=?")
+  .bind(tenantId,entityKey).first<CodeSetting>();
+ if(!setting||!setting.enabled) throw new Error("AUTO_CODE_DISABLED");
+ let branchCode="";
+ if(branchId){
+  const branch=await env.DB.prepare("SELECT code FROM branches WHERE id=? AND tenant_id=? AND status='active'")
+   .bind(branchId,tenantId).first<{code:string}>();
+  if(!branch) throw new Error("INVALID_BRANCH");
+  branchCode=branch.code;
+ }
+ const parts=codeDateParts(new Date(),setting.reset_frequency,setting.include_year,setting.date_format);
+ const scope=(setting.reset_frequency==="never"?"all":parts.scope)+(branchId?":branch:"+branchId:"");
+ const seq=await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id,entity_key,scope_key,next_value) VALUES (?,?,?,2) ON CONFLICT(tenant_id,entity_key,scope_key) DO UPDATE SET next_value=code_generation_sequences.next_value+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value-1 AS allocated")
+  .bind(tenantId,entityKey,scope).first<{allocated:number}>();
+ if(!seq?.allocated) throw new Error("AUTO_CODE_ALLOCATION_FAILED");
+ const code=renderGeneratedCode(setting,seq.allocated,{company:setting.company_prefix,branch:setting.branch_prefix||branchCode,year:parts.year,date:parts.date});
+ const reservationId=crypto.randomUUID();
+ const reservation=env.DB.prepare("INSERT INTO generated_codes (id,tenant_id,branch_id,entity_key,scope_key,sequence_value,code,record_id,status,reserved_by,assigned_at) VALUES (?,?,?,?,?,?,?,?,'assigned',?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+  .bind(reservationId,tenantId,branchId,entityKey,scope,seq.allocated,code,recordId,actorUid);
+ return {code,reservation};
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
@@ -1025,20 +1053,31 @@ export default {
       if (request.method === "POST") {
         let body: { employeeCode?: string; fullName?: string; email?: string; phone?: string; department?: string; designation?: string; branchId?: string; joiningDate?: string };
         try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-        const employeeCode = body.employeeCode?.trim().toUpperCase() ?? "";
         const fullName = body.fullName?.trim() ?? "";
-        if (!/^[A-Z0-9_-]{2,24}$/.test(employeeCode) || fullName.length < 2 || fullName.length > 120) return json({ error: "Provide a valid employee code and full name" }, 400, cors);
+        if (fullName.length < 2 || fullName.length > 120) return json({ error: "Provide a valid employee full name" }, 400, cors);
         if (body.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.email.trim())) return json({ error: "Provide a valid employee email" }, 400, cors);
         if (body.branchId) {
           const branch = await env.DB.prepare("SELECT id FROM branches WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(body.branchId, tenantId).first();
           if (!branch) return json({ error: "Selected branch does not belong to this company or is inactive" }, 400, cors);
         }
         const id = crypto.randomUUID();
+        let generated: Awaited<ReturnType<typeof prepareGeneratedCode>>;
         try {
-          await env.DB.prepare("INSERT INTO employees (id, tenant_id, employee_code, full_name, email, phone, department, designation, branch_id, joining_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(id, tenantId, employeeCode, fullName, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId || null, body.joiningDate || null, auth.claims.sub).run();
-        } catch { return json({ error: "Employee could not be saved. Check duplicate employee code and required fields." }, 409, cors); }
-        await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.created", "employee", id, JSON.stringify({ employeeCode, fullName })).run();
-        return json({ created: true, id }, 201, cors);
+          generated = await prepareGeneratedCode(env,tenantId,auth.claims.sub,"hr_employee","hr","Employee",id,body.branchId||null);
+          await env.DB.batch([
+            generated.reservation,
+            env.DB.prepare("INSERT INTO employees (id, tenant_id, employee_code, full_name, email, phone, department, designation, branch_id, joining_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(id, tenantId, generated.code, fullName, body.email?.trim().toLowerCase() || null, body.phone?.trim() || null, body.department?.trim() || null, body.designation?.trim() || null, body.branchId || null, body.joiningDate || null, auth.claims.sub),
+            env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "employee.created", "employee", id, JSON.stringify({ employeeCode:generated.code, fullName }))
+          ]);
+        } catch (error) {
+          const message=error instanceof Error?error.message:"";
+          if(message==="AUTO_CODE_DISABLED") return json({error:"Automatic employee code generation is disabled. Enable HR Employee in Code Generation Settings."},409,cors);
+          if(message==="INVALID_BRANCH") return json({error:"Selected branch does not belong to this company or is inactive"},400,cors);
+          return json({ error: "Employee could not be saved or its code could not be generated. Retry the request." }, 409, cors);
+        }
+        return json({ created: true, id, employeeCode:generated.code }, 201, cors);
       }
       return json({ error: "Method not allowed" }, 405, cors);
     }
