@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS finance_fixed_assets (
  depreciation_expense_account_id TEXT NOT NULL REFERENCES finance_accounts(id),
  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disposed')),
  created_by TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
- UNIQUE(tenant_id,asset_code),FOREIGN KEY(asset_account_id,tenant_id) REFERENCES finance_accounts(id,tenant_id)
+ UNIQUE(tenant_id,asset_code)
 );
 CREATE TABLE IF NOT EXISTS finance_asset_depreciation (
  id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
