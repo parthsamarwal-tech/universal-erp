@@ -706,12 +706,14 @@ export default {
         const remaining=asset.cost-asset.residual-(prior?.total??0),monthly=Math.ceil((asset.cost-asset.residual)/asset.life),amount=Math.min(remaining,monthly);
         if(amount<=0)return json({error:"Asset is fully depreciated"},409,cors);
         const id=crypto.randomUUID(),journalId=crypto.randomUUID(),date=b.period+"-01";
+        let generatedVoucher:{code:string;reservation:unknown};try{generatedVoucher=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"journal_voucher","finance","Journal Voucher",journalId);}catch(error){return json({error:error instanceof Error?error.message:"Voucher code generation failed"},409,cors);}
         try{await env.DB.batch([
-          env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation","DEP-"+asset.id+"-"+b.period,auth.claims.sub),
+          generatedVoucher.reservation,
+          env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation",generatedVoucher.code,auth.claims.sub),
           env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub)
         ]);}catch{return json({error:"Depreciation already posted for this period or posting failed"},409,cors);}
-        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId})).run();
-        return json({posted:true,amountPaise:amount,journalEntryId:journalId},201,cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId,voucherNumber:generatedVoucher.code})).run();
+        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code},201,cors);
       }
       if(financeResource==="fixed-assets"){
         if(request.method==="GET"){
