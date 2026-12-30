@@ -8,6 +8,7 @@ import PayrollManagement from "./PayrollManagement";
 import FinanceManagement from "./FinanceManagement";
 import FinancialStatements from "./FinancialStatements";
 import ReceivablesAgeing from "./ReceivablesAgeing";
+import FixedAssets from "./FixedAssets";
 import GSTManagement from "./GSTManagement";
 import SalesPurchaseManagement from "./SalesPurchaseManagement";
 import InventoryManagement from "./InventoryManagement";
@@ -235,6 +236,7 @@ export default function App() {
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <GSTManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <FinancialStatements user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <ReceivablesAgeing user={user} tenantId={selected} />}
+        {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <FixedAssets user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <SalesPurchaseManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <InventoryManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <CRMManagement user={user} tenantId={selected} />}
