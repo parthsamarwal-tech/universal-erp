@@ -391,6 +391,31 @@ export default {
       }
     }
 
+    const memberBranchesMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)\/branches$/i);
+    if (memberBranchesMatch && request.method === "GET") {
+      const tenantId = memberBranchesMatch[1]; const uid = memberBranchesMatch[2];
+      const member = await env.DB.prepare("SELECT uid FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, uid).first();
+      if (!member) return json({ error: "Active company user not found" }, 404, cors);
+      const rows = await env.DB.prepare("SELECT b.id, b.name, b.code FROM branch_members bm JOIN branches b ON b.id = bm.branch_id WHERE bm.tenant_id = ? AND bm.uid = ? AND b.status = 'active' ORDER BY b.name").bind(tenantId, uid).all();
+      return json({ branchIds: (rows.results ?? []).map((row: { id: string }) => row.id) }, 200, cors);
+    }
+    if (memberBranchesMatch && request.method === "PUT") {
+      const tenantId = memberBranchesMatch[1]; const uid = memberBranchesMatch[2];
+      let body: { branchIds?: string[] };
+      try { body = await request.json() as { branchIds?: string[] }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+      if (!Array.isArray(body.branchIds) || body.branchIds.length > 500 || body.branchIds.some(id => typeof id !== "string")) return json({ error: "branchIds must be an array of branch IDs" }, 400, cors);
+      const member = await env.DB.prepare("SELECT uid FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, uid).first();
+      if (!member) return json({ error: "Active company user not found" }, 404, cors);
+      const uniqueIds = [...new Set(body.branchIds)];
+      if (uniqueIds.length) {
+        const placeholders = uniqueIds.map(() => "?").join(",");
+        const valid = await env.DB.prepare(`SELECT COUNT(*) AS count FROM branches WHERE tenant_id = ? AND status = 'active' AND id IN (${placeholders})`).bind(tenantId, ...uniqueIds).first<{ count: number }>();
+        if ((valid?.count ?? 0) !== uniqueIds.length) return json({ error: "One or more branches do not belong to this company or are inactive" }, 400, cors);
+      }
+      const statements = [env.DB.prepare("DELETE FROM branch_members WHERE tenant_id = ? AND uid = ?").bind(tenantId, uid), ...uniqueIds.map(branchId => env.DB.prepare("INSERT INTO branch_members (tenant_id, branch_id, uid, assigned_by) VALUES (?, ?, ?, ?)").bind(tenantId, branchId, uid, auth.claims.sub)), env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "membership.branches_updated", "user", uid, JSON.stringify({ branchIds: uniqueIds }))];
+      await env.DB.batch(statements);
+      return json({ updated: true, uid, branchIds: uniqueIds }, 200, cors);
+    }
     const memberRoleMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/users\/([A-Za-z0-9_-]+)$/i);
     if (memberRoleMatch && request.method === "PATCH") {
       let body: { role?: string; status?: string };
