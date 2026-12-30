@@ -534,6 +534,56 @@ export default {
       return json({error:"Method not allowed"},405,cors);
     }
 
+    const inventoryMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/inventory(?:\/(categories|warehouses|products|movements))?$/i);
+    if(inventoryMatch){
+      const tenantId=inventoryMatch[1],resource=inventoryMatch[2]||"overview";
+      if(request.method==="GET"){
+        if(resource!=="overview")return json({error:"Method not allowed"},405,cors);
+        const [categories,warehouses,products,movements]=await Promise.all([
+          env.DB.prepare("SELECT id,code,name,status FROM inventory_categories WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
+          env.DB.prepare("SELECT id,code,name,address,status FROM inventory_warehouses WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
+          env.DB.prepare("SELECT p.id,p.sku,p.name,p.category_id AS categoryId,c.name AS categoryName,p.unit,p.reorder_level AS reorderLevel,p.status,COALESCE(SUM(CASE WHEN m.movement_type IN ('opening','in','transfer_in') THEN m.quantity WHEN m.movement_type IN ('out','transfer_out') THEN -m.quantity ELSE 0 END),0) AS stock FROM inventory_products p LEFT JOIN inventory_categories c ON c.id=p.category_id AND c.tenant_id=p.tenant_id LEFT JOIN inventory_stock_movements m ON m.product_id=p.id AND m.tenant_id=p.tenant_id WHERE p.tenant_id=? GROUP BY p.id ORDER BY p.name").bind(tenantId).all(),
+          env.DB.prepare("SELECT m.id,p.name AS productName,p.sku,w.name AS warehouseName,m.movement_type AS movementType,m.quantity,m.unit_cost_paise AS unitCostPaise,m.reference,m.created_at AS createdAt,p.unit FROM inventory_stock_movements m JOIN inventory_products p ON p.id=m.product_id AND p.tenant_id=m.tenant_id JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.tenant_id=m.tenant_id WHERE m.tenant_id=? ORDER BY m.created_at DESC LIMIT 100").bind(tenantId).all()
+        ]);
+        return json({categories:categories.results??[],warehouses:warehouses.results??[],products:products.results??[],movements:movements.results??[]},200,cors);
+      }
+      if(request.method==="POST"){
+        let b:{code?:string;name?:string;address?:string;sku?:string;categoryId?:string|null;unit?:string;reorderLevel?:number;productId?:string;warehouseId?:string;type?:string;quantity?:number;unitCostPaise?:number;reference?:string;notes?:string};
+        try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+        const id=crypto.randomUUID();
+        if(resource==="categories"){
+          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
+          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>100)return json({error:"Valid category code and name required"},400,cors);
+          try{await env.DB.prepare("INSERT INTO inventory_categories (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,code,name).run();}catch{return json({error:"Duplicate category code/name"},409,cors);}
+        }else if(resource==="warehouses"){
+          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
+          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>120)return json({error:"Valid warehouse code and name required"},400,cors);
+          try{await env.DB.prepare("INSERT INTO inventory_warehouses (id,tenant_id,code,name,address) VALUES (?,?,?,?,?)").bind(id,tenantId,code,name,b.address?.trim()||null).run();}catch{return json({error:"Duplicate warehouse code"},409,cors);}
+        }else if(resource==="products"){
+          const sku=b.sku?.trim().toUpperCase()||"",name=b.name?.trim()||"",unit=b.unit?.trim()||"pcs",reorder=b.reorderLevel??0;
+          if(!/^[A-Z0-9_-]{2,32}$/.test(sku)||name.length<2||name.length>160||unit.length>24||!Number.isFinite(reorder)||reorder<0)return json({error:"Valid SKU, product name, unit and reorder level required"},400,cors);
+          if(b.categoryId){const cat=await env.DB.prepare("SELECT id FROM inventory_categories WHERE id=? AND tenant_id=? AND status='active'").bind(b.categoryId,tenantId).first();if(!cat)return json({error:"Category not found in this company"},404,cors);}
+          try{await env.DB.prepare("INSERT INTO inventory_products (id,tenant_id,sku,name,category_id,unit,reorder_level) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,sku,name,b.categoryId||null,unit,reorder).run();}catch{return json({error:"Duplicate SKU or invalid product"},409,cors);}
+        }else if(resource==="movements"){
+          const qty=b.quantity,typ=b.type,unitCost=b.unitCostPaise??0;
+          if(!b.productId||!b.warehouseId||!["opening","in","out"].includes(typ||"")||!Number.isFinite(qty)||!(qty!>0)||!Number.isSafeInteger(unitCost)||unitCost<0)return json({error:"Valid product, warehouse, movement, quantity and unit cost required"},400,cors);
+          const [product,warehouse,stock]=await Promise.all([
+            env.DB.prepare("SELECT id FROM inventory_products WHERE id=? AND tenant_id=? AND status='active'").bind(b.productId,tenantId).first(),
+            env.DB.prepare("SELECT id FROM inventory_warehouses WHERE id=? AND tenant_id=? AND status='active'").bind(b.warehouseId,tenantId).first(),
+            env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN movement_type IN ('opening','in','transfer_in') THEN quantity ELSE -quantity END),0) AS qty FROM inventory_stock_movements WHERE tenant_id=? AND product_id=? AND warehouse_id=?").bind(tenantId,b.productId,b.warehouseId).first<{qty:number}>()
+          ]);
+          if(!product||!warehouse)return json({error:"Product or warehouse not found in this company"},404,cors);
+          if(typ==="out"&&(stock?.qty??0)<qty!)return json({error:"Insufficient stock for this stock-out"},409,cors);
+          await env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.productId,b.warehouseId,typ,qty,unitCost,b.reference?.trim()||null,b.notes?.trim()||null,auth.claims.sub).run();
+          await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory.stock."+typ,"inventory_stock_movement",id,JSON.stringify({productId:b.productId,warehouseId:b.warehouseId,quantity:qty,reference:b.reference||null})).run();
+          return json({created:true,id},201,cors);
+        }else{return json({error:"Unknown inventory resource"},404,cors);}
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory."+resource+".created","inventory_"+resource,id,JSON.stringify({code:b.code||b.sku,name:b.name})).run();
+        return json({created:true,id},201,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+
     const employeeCollectionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees$/i);
     if (employeeCollectionMatch) {
       const tenantId = employeeCollectionMatch[1];
