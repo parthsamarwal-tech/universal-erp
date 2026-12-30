@@ -472,8 +472,8 @@ export default {
         if (!existing) return json({ error: "Record not found" }, 404, cors);
         const validationError = await validateRecordData(existing.moduleKey, existing.screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, record_code = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
-          .bind(JSON.stringify(body.data), body.recordCode?.trim() || null, body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
+        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
+          .bind(JSON.stringify(body.data), body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
         await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.updated", "erp_module_record", recordId, JSON.stringify({moduleKey:existing.moduleKey,screenKey:existing.screenKey})).run();
         return json({ updated: true, id: recordId }, 200, cors);
