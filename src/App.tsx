@@ -14,7 +14,8 @@ import SalesPurchaseManagement from "./SalesPurchaseManagement";
 import InventoryManagement from "./InventoryManagement";
 import CRMManagement from "./CRMManagement";
 import ProcurementManagement from "./ProcurementManagement";
-import ModuleCatalog from "./ModuleCatalog";\nimport CodeGenerationSettings from "./CodeGenerationSettings";
+import ModuleCatalog from "./ModuleCatalog";
+import CodeGenerationSettings from "./CodeGenerationSettings";
 
 type Tenant = { id: string; name: string; slug: string; status: "active" | "suspended"; created_at?: string; membership_role?: string };
 type Branch = { id: string; tenantId: string; name: string; code: string; address?: string | null; status: string };
