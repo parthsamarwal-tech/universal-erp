@@ -317,7 +317,7 @@ export default {
       if (!membership) return json({ error: "Active company membership required" }, 403, cors);
       if (!["owner", "admin"].includes(membership.role)) {
         const tail = url.pathname.slice(scopedTenantMatch[0].length);
-        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") ? "procurement" : "dashboard";
+        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : tail.startsWith("employees") || tail.startsWith("departments") || tail.startsWith("designations") || tail.startsWith("attendance") || tail.startsWith("leaves") || tail.startsWith("payroll") ? "hr" : tail.startsWith("finance") ? "finance" : tail.startsWith("crm") ? "crm" : tail.startsWith("inventory") ? "inventory" : tail.startsWith("procurement") ? "procurement" : "dashboard";
         const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
         const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
         const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
@@ -416,6 +416,63 @@ export default {
         const result=await env.DB.prepare("UPDATE leave_requests SET status=?,review_note=?,reviewed_by=?,reviewed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=? AND status='pending'").bind(body.status,body.reviewNote?.trim()||null,auth.claims.sub,leaveId,tenantId).run();
         if(!result.meta.changes)return json({error:"Pending leave request not found"},404,cors);
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"leave."+body.status,"leave_request",leaveId,JSON.stringify({reviewNote:body.reviewNote||null})).run();
+        return json({updated:true},200,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+
+
+    const payrollSalaryMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/payroll\/salaries$/i);
+    if (payrollSalaryMatch) {
+      const tenantId=payrollSalaryMatch[1];
+      if(request.method==="GET"){
+        const rows=await env.DB.prepare("SELECT s.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise,s.updated_at AS updatedAt FROM employee_salary_structures s JOIN employees e ON e.id=s.employee_id AND e.tenant_id=s.tenant_id WHERE s.tenant_id=? ORDER BY e.full_name").bind(tenantId).all();
+        return json({salaries:rows.results??[]},200,cors);
+      }
+      if(request.method==="POST"){
+        let body:{employeeId?:string;basicPaise?:number;allowancesPaise?:number;deductionsPaise?:number};
+        try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        const basic=body.basicPaise,allowances=body.allowancesPaise??0,deductions=body.deductionsPaise??0;
+        if(!body.employeeId||![basic,allowances,deductions].every(x=>Number.isSafeInteger(x)&&x>=0)||basic===undefined||basic+allowances-deductions<0)return json({error:"Enter valid salary amounts; net salary cannot be negative"},400,cors);
+        const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
+        if(!employee)return json({error:"Active employee not found in this company"},404,cors);
+        await env.DB.prepare("INSERT INTO employee_salary_structures (id,tenant_id,employee_id,basic_paise,allowances_paise,deductions_paise,created_by) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id) DO UPDATE SET basic_paise=excluded.basic_paise,allowances_paise=excluded.allowances_paise,deductions_paise=excluded.deductions_paise,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(crypto.randomUUID(),tenantId,body.employeeId,basic,allowances,deductions,auth.claims.sub).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"salary_structure.saved","employee_salary_structure",body.employeeId,JSON.stringify({basicPaise:basic,allowancesPaise:allowances,deductionsPaise:deductions})).run();
+        return json({saved:true},200,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+    const payrollGenerateMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/payroll\/generate$/i);
+    if(payrollGenerateMatch&&request.method==="POST"){
+      const tenantId=payrollGenerateMatch[1];let body:{period?:string};
+      try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+      if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(body.period||""))return json({error:"Payroll period must be YYYY-MM"},400,cors);
+      const rows=await env.DB.prepare("SELECT e.id AS employeeId,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise FROM employees e JOIN employee_salary_structures s ON s.employee_id=e.id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.status='active'").bind(tenantId).all<{employeeId:string;basicPaise:number;allowancesPaise:number;deductionsPaise:number}>();
+      let created=0,skipped=0;
+      for(const row of rows.results??[]){
+        const net=row.basicPaise+row.allowancesPaise-row.deductionsPaise;
+        if(net<0){skipped++;continue;}
+        const result=await env.DB.prepare("INSERT INTO payroll_records (id,tenant_id,employee_id,period,basic_paise,allowances_paise,deductions_paise,net_paise,generated_by) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id,period) DO NOTHING").bind(crypto.randomUUID(),tenantId,row.employeeId,body.period,row.basicPaise,row.allowancesPaise,row.deductionsPaise,net,auth.claims.sub).run();
+        if(result.meta.changes)created++;else skipped++;
+      }
+      await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"payroll.generated","payroll_records",body.period,JSON.stringify({period:body.period,created,skipped})).run();
+      return json({created,skipped},200,cors);
+    }
+    const payrollMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/payroll(?:\/([a-f0-9-]+))?$/i);
+    if(payrollMatch){
+      const tenantId=payrollMatch[1],recordId=payrollMatch[2];
+      if(request.method==="GET"&&!recordId){
+        const period=url.searchParams.get("period")||new Date().toISOString().slice(0,7);
+        if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))return json({error:"Payroll period must be YYYY-MM"},400,cors);
+        const rows=await env.DB.prepare("SELECT p.id,p.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,p.period,p.basic_paise AS basicPaise,p.allowances_paise AS allowancesPaise,p.deductions_paise AS deductionsPaise,p.net_paise AS netPaise,p.status,p.paid_at AS paidAt FROM payroll_records p JOIN employees e ON e.id=p.employee_id AND e.tenant_id=p.tenant_id WHERE p.tenant_id=? AND p.period=? ORDER BY e.full_name").bind(tenantId,period).all();
+        return json({payroll:rows.results??[]},200,cors);
+      }
+      if(request.method==="PATCH"&&recordId){
+        let body:{status?:string};try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        if(body.status!=="paid")return json({error:"Only payment confirmation is supported"},400,cors);
+        const result=await env.DB.prepare("UPDATE payroll_records SET status='paid',paid_by=?,paid_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=? AND status='generated'").bind(auth.claims.sub,recordId,tenantId).run();
+        if(!result.meta.changes)return json({error:"Generated payroll record not found or already paid"},404,cors);
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"payroll.paid","payroll_record",recordId,"{}").run();
         return json({updated:true},200,cors);
       }
       return json({error:"Method not allowed"},405,cors);
