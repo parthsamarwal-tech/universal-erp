@@ -589,10 +589,20 @@ export default {
         if(!body.employeeId||!/^\d{4}-\d{2}-\d{2}$/.test(body.date||"")||!["present","absent","half_day"].includes(body.status||""))return json({error:"Employee, date and valid attendance status are required"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
-        const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO employee_attendance (id,tenant_id,employee_id,attendance_date,status,check_in,check_out,marked_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id,attendance_date) DO UPDATE SET status=excluded.status,check_in=excluded.check_in,check_out=excluded.check_out,marked_by=excluded.marked_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(id,tenantId,body.employeeId,body.date,body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub).run();
+        const existingAttendance=await env.DB.prepare("SELECT id,attendance_code AS attendanceCode FROM employee_attendance WHERE tenant_id=? AND employee_id=? AND attendance_date=?").bind(tenantId,body.employeeId,body.date).first<{id:string;attendanceCode:string|null}>();
+        let attendanceCode=existingAttendance?.attendanceCode??null;
+        if(existingAttendance){
+          await env.DB.prepare("UPDATE employee_attendance SET status=?,check_in=?,check_out=?,marked_by=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?").bind(body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub,existingAttendance.id,tenantId).run();
+        }else{
+          const id=crypto.randomUUID();
+          let generatedAttendance:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedAttendance=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"employee_attendance","hr","Employee Attendance",id);}
+          catch(error){return json({error:error instanceof Error?error.message:"Attendance code generation failed"},409,cors);}
+          await env.DB.batch([generatedAttendance.reservation,env.DB.prepare("INSERT INTO employee_attendance (id,tenant_id,employee_id,attendance_date,status,check_in,check_out,marked_by,attendance_code) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.date,body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub,generatedAttendance.code)]);
+          attendanceCode=generatedAttendance.code;
+        }
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"attendance.marked","employee_attendance",body.employeeId,JSON.stringify({date:body.date,status:body.status})).run();
-        return json({saved:true},200,cors);
+        return json({saved:true,attendanceCode},200,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -600,7 +610,7 @@ export default {
     if (leaveMatch) {
       const tenantId=leaveMatch[1]; const leaveId=leaveMatch[2];
       if(request.method==="GET"){
-        const rows=await env.DB.prepare("SELECT l.id,l.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,l.leave_type AS leaveType,l.start_date AS startDate,l.end_date AS endDate,l.reason,l.status,l.review_note AS reviewNote,l.created_at AS createdAt FROM leave_requests l JOIN employees e ON e.id=l.employee_id AND e.tenant_id=l.tenant_id WHERE l.tenant_id=? ORDER BY l.created_at DESC LIMIT 200").bind(tenantId).all();
+        const rows=await env.DB.prepare("SELECT l.id,l.leave_code AS leaveCode,l.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,l.leave_type AS leaveType,l.start_date AS startDate,l.end_date AS endDate,l.reason,l.status,l.review_note AS reviewNote,l.created_at AS createdAt FROM leave_requests l JOIN employees e ON e.id=l.employee_id AND e.tenant_id=l.tenant_id WHERE l.tenant_id=? ORDER BY l.created_at DESC LIMIT 200").bind(tenantId).all();
         return json({leaves:rows.results??[]},200,cors);
       }
       if(request.method==="POST"&&!leaveId){
@@ -610,7 +620,10 @@ export default {
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
         const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO leave_requests (id,tenant_id,employee_id,leave_type,start_date,end_date,reason) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.leaveType,body.startDate,body.endDate,body.reason?.trim()||null).run();
+        let generatedLeave:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedLeave=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"leave_request","hr","Leave Request",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Leave code generation failed"},409,cors);}
+        await env.DB.batch([generatedLeave.reservation,env.DB.prepare("INSERT INTO leave_requests (id,tenant_id,employee_id,leave_type,start_date,end_date,reason,leave_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.leaveType,body.startDate,body.endDate,body.reason?.trim()||null,generatedLeave.code)]);
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"leave.requested","leave_request",id,JSON.stringify({employeeId:body.employeeId,startDate:body.startDate,endDate:body.endDate})).run();
         return json({created:true,id},201,cors);
       }
@@ -630,7 +643,7 @@ export default {
     if (payrollSalaryMatch) {
       const tenantId=payrollSalaryMatch[1];
       if(request.method==="GET"){
-        const rows=await env.DB.prepare("SELECT s.employee_id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise,s.updated_at AS updatedAt FROM employee_salary_structures s JOIN employees e ON e.id=s.employee_id AND e.tenant_id=s.tenant_id WHERE s.tenant_id=? ORDER BY e.full_name").bind(tenantId).all();
+        const rows=await env.DB.prepare("SELECT s.employee_id AS employeeId,s.salary_structure_code AS salaryStructureCode,e.employee_code AS employeeCode,e.full_name AS fullName,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise,s.updated_at AS updatedAt FROM employee_salary_structures s JOIN employees e ON e.id=s.employee_id AND e.tenant_id=s.tenant_id WHERE s.tenant_id=? ORDER BY e.full_name").bind(tenantId).all();
         return json({salaries:rows.results??[]},200,cors);
       }
       if(request.method==="POST"){
@@ -640,9 +653,19 @@ export default {
         if(!body.employeeId||![basic,allowances,deductions].every(x=>Number.isSafeInteger(x)&&x>=0)||basic===undefined||basic+allowances-deductions<0)return json({error:"Enter valid salary amounts; net salary cannot be negative"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
-        await env.DB.prepare("INSERT INTO employee_salary_structures (id,tenant_id,employee_id,basic_paise,allowances_paise,deductions_paise,created_by) VALUES (?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id) DO UPDATE SET basic_paise=excluded.basic_paise,allowances_paise=excluded.allowances_paise,deductions_paise=excluded.deductions_paise,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(crypto.randomUUID(),tenantId,body.employeeId,basic,allowances,deductions,auth.claims.sub).run();
+        const existingStructure=await env.DB.prepare("SELECT id,salary_structure_code AS code FROM employee_salary_structures WHERE tenant_id=? AND employee_id=?").bind(tenantId,body.employeeId).first<{id:string;code:string|null}>();
+        let salaryStructureCode=existingStructure?.code??null;
+        if(existingStructure){
+          await env.DB.prepare("UPDATE employee_salary_structures SET basic_paise=?,allowances_paise=?,deductions_paise=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?").bind(basic,allowances,deductions,existingStructure.id,tenantId).run();
+        }else{
+          const id=crypto.randomUUID();let generatedSalary:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedSalary=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"salary_structure","hr","Salary Structure",id);}
+          catch(error){return json({error:error instanceof Error?error.message:"Salary structure code generation failed"},409,cors);}
+          await env.DB.batch([generatedSalary.reservation,env.DB.prepare("INSERT INTO employee_salary_structures (id,tenant_id,employee_id,basic_paise,allowances_paise,deductions_paise,created_by,salary_structure_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,basic,allowances,deductions,auth.claims.sub,generatedSalary.code)]);
+          salaryStructureCode=generatedSalary.code;
+        }
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"salary_structure.saved","employee_salary_structure",body.employeeId,JSON.stringify({basicPaise:basic,allowancesPaise:allowances,deductionsPaise:deductions})).run();
-        return json({saved:true},200,cors);
+        return json({saved:true,salaryStructureCode},200,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
@@ -732,13 +755,16 @@ export default {
         if(amount<=0)return json({error:"Asset is fully depreciated"},409,cors);
         const id=crypto.randomUUID(),journalId=crypto.randomUUID(),date=b.period+"-01";
         let generatedVoucher:{code:string;reservation:unknown};try{generatedVoucher=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"journal_voucher","finance","Journal Voucher",journalId);}catch(error){return json({error:error instanceof Error?error.message:"Voucher code generation failed"},409,cors);}
+        let generatedDepreciation:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedDepreciation=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"finance_asset_depreciation","finance","Asset Depreciation",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Depreciation code generation failed"},409,cors);}
         try{await env.DB.batch([
-          generatedVoucher.reservation,
+          generatedVoucher.reservation,generatedDepreciation.reservation,
           env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation",generatedVoucher.code,auth.claims.sub),
-          env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub)
+          env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by,depreciation_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub,generatedDepreciation.code)
         ]);}catch{return json({error:"Depreciation already posted for this period or posting failed"},409,cors);}
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId,voucherNumber:generatedVoucher.code})).run();
-        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code},201,cors);
+        return json({posted:true,amountPaise:amount,journalEntryId:journalId,voucherNumber:generatedVoucher.code,depreciationCode:generatedDepreciation.code},201,cors);
       }
       if(financeResource==="fixed-assets"){
         if(request.method==="GET"){
@@ -988,7 +1014,7 @@ export default {
       if(resource==="overview"&&request.method==="GET"){
         const [leads,activities]=await Promise.all([
           env.DB.prepare("SELECT id,title,company_name AS companyName,contact_name AS contactName,email,phone,source,stage,value_paise AS valuePaise,next_follow_up AS nextFollowUp,notes,created_at AS createdAt FROM crm_leads WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(tenantId).all(),
-          env.DB.prepare("SELECT a.id,a.lead_id AS leadId,l.title AS leadTitle,a.activity_type AS activityType,a.subject,a.activity_date AS activityDate,a.notes FROM crm_activities a JOIN crm_leads l ON l.id=a.lead_id AND l.tenant_id=a.tenant_id WHERE a.tenant_id=? ORDER BY a.activity_date DESC LIMIT 200").bind(tenantId).all()
+          env.DB.prepare("SELECT a.id,a.activity_code AS activityCode,a.lead_id AS leadId,l.title AS leadTitle,a.activity_type AS activityType,a.subject,a.activity_date AS activityDate,a.notes FROM crm_activities a JOIN crm_leads l ON l.id=a.lead_id AND l.tenant_id=a.tenant_id WHERE a.tenant_id=? ORDER BY a.activity_date DESC LIMIT 200").bind(tenantId).all()
         ]);return json({leads:leads.results??[],activities:activities.results??[]},200,cors);
       }
       if(resource==="leads"&&request.method==="POST"){
@@ -1008,7 +1034,10 @@ export default {
         let b:{leadId?:string;activityType?:string;subject?:string;activityDate?:string;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
         if(!b.leadId||!["call","email","meeting","note","task"].includes(b.activityType||"")||!b.subject?.trim()||b.subject.length>180||!/^\d{4}-\d{2}-\d{2}$/.test(b.activityDate||""))return json({error:"Valid lead, activity, subject and date required"},400,cors);
         const lead=await env.DB.prepare("SELECT id FROM crm_leads WHERE id=? AND tenant_id=?").bind(b.leadId,tenantId).first();if(!lead)return json({error:"Lead not found in this company"},404,cors);
-        const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO crm_activities (id,tenant_id,lead_id,activity_type,subject,activity_date,notes,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,b.leadId,b.activityType,b.subject.trim(),b.activityDate,b.notes?.trim()||null,auth.claims.sub).run();
+        const id=crypto.randomUUID();let generatedActivity:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedActivity=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"crm_activity","crm","CRM Activity",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Activity code generation failed"},409,cors);}
+        await env.DB.batch([generatedActivity.reservation,env.DB.prepare("INSERT INTO crm_activities (id,tenant_id,lead_id,activity_type,subject,activity_date,notes,created_by,activity_code) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.leadId,b.activityType,b.subject.trim(),b.activityDate,b.notes?.trim()||null,auth.claims.sub,generatedActivity.code)]);
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.activity.created","crm_activity",id,JSON.stringify({leadId:b.leadId,type:b.activityType})).run();return json({created:true,id},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
@@ -1023,7 +1052,7 @@ export default {
           env.DB.prepare("SELECT id,code,name,status FROM inventory_categories WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
           env.DB.prepare("SELECT id,code,name,address,status FROM inventory_warehouses WHERE tenant_id=? ORDER BY name").bind(tenantId).all(),
           env.DB.prepare("SELECT p.id,p.sku,p.name,p.category_id AS categoryId,c.name AS categoryName,p.unit,p.reorder_level AS reorderLevel,p.status,COALESCE(SUM(CASE WHEN m.movement_type IN ('opening','in','transfer_in') THEN m.quantity WHEN m.movement_type IN ('out','transfer_out') THEN -m.quantity ELSE 0 END),0) AS stock FROM inventory_products p LEFT JOIN inventory_categories c ON c.id=p.category_id AND c.tenant_id=p.tenant_id LEFT JOIN inventory_stock_movements m ON m.product_id=p.id AND m.tenant_id=p.tenant_id WHERE p.tenant_id=? GROUP BY p.id ORDER BY p.name").bind(tenantId).all(),
-          env.DB.prepare("SELECT m.id,p.name AS productName,p.sku,w.name AS warehouseName,m.movement_type AS movementType,m.quantity,m.unit_cost_paise AS unitCostPaise,m.reference,m.created_at AS createdAt,p.unit FROM inventory_stock_movements m JOIN inventory_products p ON p.id=m.product_id AND p.tenant_id=m.tenant_id JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.tenant_id=m.tenant_id WHERE m.tenant_id=? ORDER BY m.created_at DESC LIMIT 100").bind(tenantId).all()
+          env.DB.prepare("SELECT m.id,m.movement_code AS movementCode,p.name AS productName,p.sku,w.name AS warehouseName,m.movement_type AS movementType,m.quantity,m.unit_cost_paise AS unitCostPaise,m.reference,m.created_at AS createdAt,p.unit FROM inventory_stock_movements m JOIN inventory_products p ON p.id=m.product_id AND p.tenant_id=m.tenant_id JOIN inventory_warehouses w ON w.id=m.warehouse_id AND w.tenant_id=m.tenant_id WHERE m.tenant_id=? ORDER BY m.created_at DESC LIMIT 100").bind(tenantId).all()
         ]);
         return json({categories:categories.results??[],warehouses:warehouses.results??[],products:products.results??[],movements:movements.results??[]},200,cors);
       }
@@ -1066,7 +1095,10 @@ export default {
           ]);
           if(!product||!warehouse)return json({error:"Product or warehouse not found in this company"},404,cors);
           if(typ==="out"&&(stock?.qty??0)<qty!)return json({error:"Insufficient stock for this stock-out"},409,cors);
-          await env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.productId,b.warehouseId,typ,qty,unitCost,b.reference?.trim()||null,b.notes?.trim()||null,auth.claims.sub).run();
+          let generatedMovement:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedMovement=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_stock_movement","inventory","Stock Movement",id,b.warehouseId);}
+          catch(error){return json({error:error instanceof Error?error.message:"Stock movement code generation failed"},409,cors);}
+          await env.DB.batch([generatedMovement.reservation,env.DB.prepare("INSERT INTO inventory_stock_movements (id,tenant_id,product_id,warehouse_id,movement_type,quantity,unit_cost_paise,reference,notes,created_by,movement_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.productId,b.warehouseId,typ,qty,unitCost,b.reference?.trim()||null,b.notes?.trim()||null,auth.claims.sub,generatedMovement.code)]);
           await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory.stock."+typ,"inventory_stock_movement",id,JSON.stringify({productId:b.productId,warehouseId:b.warehouseId,quantity:qty,reference:b.reference||null})).run();
           return json({created:true,id},201,cors);
         }else{return json({error:"Unknown inventory resource"},404,cors);}
