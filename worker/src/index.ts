@@ -147,7 +147,7 @@ export default {
     const originAllowed = !origin || (normalizedOrigin !== undefined && allowedOrigins.has(normalizedOrigin));
     const cors: HeadersInit = {
       ...(origin && originAllowed ? { "access-control-allow-origin": origin } : {}),
-      "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
+      "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
       "access-control-allow-headers": "Content-Type,Authorization,X-Bootstrap-Key",
       "access-control-max-age": "86400",
       "vary": "Origin"
@@ -273,13 +273,55 @@ export default {
       return json({ tenants: result.results ?? [] }, 200, cors);
     }
 
+    const permissionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/permissions$/i);
+    if (permissionMatch) {
+      const tenantId = permissionMatch[1];
+      const member = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
+      if (!member || !["owner", "admin"].includes(member.role)) return json({ error: "Only company owners and admins can manage role permissions" }, 403, cors);
+      const modules = ["dashboard", "branches", "users", "audit", "finance", "hr", "crm", "inventory", "procurement"];
+      const actions = ["read", "create", "update", "delete"];
+      if (request.method === "GET") {
+        const rows = await env.DB.prepare("SELECT role, module, action, allowed FROM role_permissions WHERE tenant_id = ?").bind(tenantId).all<{ role: string; module: string; action: string; allowed: number }>();
+        const permissions: Record<string, Record<string, string[]>> = {};
+        for (const role of ["manager", "staff", "viewer"]) {
+          permissions[role] = {};
+          for (const module of modules) permissions[role][module] = actions.filter(action => {
+            const stored = (rows.results ?? []).find(row => row.role === role && row.module === module && row.action === action);
+            return stored ? stored.allowed === 1 : (role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (role === "viewer" && action === "read" && module === "dashboard");
+          });
+        }
+        return json({ modules, actions, permissions }, 200, cors);
+      }
+      if (request.method === "PUT") {
+        let body: { permissions?: Record<string, Record<string, string[]>> };
+        try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
+        if (!body.permissions || typeof body.permissions !== "object") return json({ error: "Permission matrix is required" }, 400, cors);
+        const statements = [env.DB.prepare("DELETE FROM role_permissions WHERE tenant_id = ? AND role IN ('manager','staff','viewer')").bind(tenantId)];
+        for (const role of ["manager", "staff", "viewer"]) for (const module of modules) {
+          const selected = body.permissions[role]?.[module];
+          if (!Array.isArray(selected) || selected.some(action => !actions.includes(action))) return json({ error: `Invalid permissions for ${role}/${module}` }, 400, cors);
+          for (const action of actions) statements.push(env.DB.prepare("INSERT INTO role_permissions (tenant_id, role, module, action, allowed, updated_by) VALUES (?, ?, ?, ?, ?, ?)").bind(tenantId, role, module, action, selected.includes(action) ? 1 : 0, auth.claims.sub));
+        }
+        statements.push(env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), tenantId, auth.claims.sub, "permissions.updated", "role_permissions", tenantId, JSON.stringify({ roles: ["manager", "staff", "viewer"] })));
+        await env.DB.batch(statements);
+        return json({ updated: true }, 200, cors);
+      }
+      return json({ error: "Method not allowed" }, 405, cors);
+    }
+
     const scopedTenantMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)(?:\/|$)/i);
     if (scopedTenantMatch && !isSuperAdmin) {
       const membership = await env.DB.prepare(`SELECT m.role FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
         WHERE m.tenant_id = ? AND m.uid = ? AND m.status = 'active' AND t.status = 'active'`)
         .bind(scopedTenantMatch[1], auth.claims.sub).first<{ role: string }>();
-      if (!membership || !["owner", "admin"].includes(membership.role)) {
-        return json({ error: "Company Admin permission required for this workspace" }, 403, cors);
+      if (!membership) return json({ error: "Active company membership required" }, 403, cors);
+      if (!["owner", "admin"].includes(membership.role)) {
+        const tail = url.pathname.slice(scopedTenantMatch[0].length);
+        const module = tail.startsWith("branches") ? "branches" : tail.startsWith("users") || tail.startsWith("invitations") ? "users" : tail.startsWith("audit-logs") ? "audit" : "dashboard";
+        const action = request.method === "GET" ? "read" : request.method === "POST" ? "create" : request.method === "PATCH" || request.method === "PUT" ? "update" : request.method === "DELETE" ? "delete" : "read";
+        const permission = await env.DB.prepare("SELECT allowed FROM role_permissions WHERE tenant_id = ? AND role = ? AND module = ? AND action = ?").bind(scopedTenantMatch[1], membership.role, module, action).first<{ allowed: number }>();
+        const defaults = (membership.role === "manager" && action === "read" && ["dashboard", "branches", "finance", "hr", "crm", "inventory", "procurement"].includes(module)) || (membership.role === "staff" && action === "read" && ["dashboard", "branches"].includes(module)) || (membership.role === "viewer" && action === "read" && module === "dashboard");
+        if (!(permission ? permission.allowed === 1 : defaults)) return json({ error: "Your role does not have permission for this action", module, action }, 403, cors);
       }
     }
 
