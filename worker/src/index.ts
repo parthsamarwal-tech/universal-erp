@@ -417,6 +417,18 @@ export default {
     const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
     if (moduleRecordsMatch) {
       const tenantId = moduleRecordsMatch[1];
+      // Branch assignments constrain branch-owned module records for non-admin users.
+      // Company-wide records (branch_id IS NULL) remain visible within the tenant.
+      let assignedBranchIds: string[] | null = null;
+      if (!isSuperAdmin) {
+        const accessRole = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'")
+          .bind(tenantId, auth.claims.sub).first<{ role: string }>();
+        if (accessRole && !["owner", "admin"].includes(accessRole.role)) {
+          const assignments = await env.DB.prepare("SELECT branch_id FROM branch_members WHERE tenant_id = ? AND uid = ?")
+            .bind(tenantId, auth.claims.sub).all<{ branch_id: string }>();
+          assignedBranchIds = (assignments.results ?? []).map(row => row.branch_id);
+        }
+      }
       if (request.method !== "GET" && !isSuperAdmin) {
         const writer = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(tenantId, auth.claims.sub).first<{ role: string }>();
         if (!writer || !["owner", "admin"].includes(writer.role)) return json({ error: "Only company owners and admins can create, update, or delete module records" }, 403, cors);
@@ -446,8 +458,12 @@ export default {
         const moduleKey = (url.searchParams.get("module") || "").trim();
         const screenKey = (url.searchParams.get("screen") || "").trim();
         if (!moduleKey || !screenKey) return json({ error: "Module and screen are required" }, 400, cors);
-        const rows = await env.DB.prepare(`SELECT id, record_code AS recordCode, record_data_json AS dataJson, status, remarks, created_at AS createdAt, updated_at AS updatedAt
-          FROM erp_module_records WHERE tenant_id = ? AND module_key = ? AND submodule_key = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`).bind(tenantId, moduleKey, screenKey).all();
+        const branchClause = assignedBranchIds === null ? "" : assignedBranchIds.length
+          ? ` AND (branch_id IS NULL OR branch_id IN (${assignedBranchIds.map(() => "?").join(",")}))`
+          : " AND branch_id IS NULL";
+        const rows = await env.DB.prepare(`SELECT id, branch_id AS branchId, record_code AS recordCode, record_data_json AS dataJson, status, remarks, created_at AS createdAt, updated_at AS updatedAt
+          FROM erp_module_records WHERE tenant_id = ? AND module_key = ? AND submodule_key = ? AND deleted_at IS NULL${branchClause} ORDER BY updated_at DESC LIMIT 200`)
+          .bind(tenantId, moduleKey, screenKey, ...(assignedBranchIds ?? [])).all();
         const records = (rows.results ?? []).map((row: Record<string, unknown>) => ({ ...row, data: (() => { try { return JSON.parse(String(row.dataJson || "{}")); } catch { return {}; } })() }));
         return json({ records }, 200, cors);
       }
@@ -502,8 +518,8 @@ export default {
           await env.DB.batch([
             env.DB.prepare("INSERT INTO generated_codes (id, tenant_id, branch_id, entity_key, scope_key, sequence_value, code, record_id, status, reserved_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'assigned', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
               .bind(reservationId, tenantId, branchId, entityKey, scope, sequence.allocated, code, id, auth.claims.sub),
-            env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-              .bind(id, tenantId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
+            env.DB.prepare("INSERT INTO erp_module_records (id, tenant_id, branch_id, module_key, submodule_key, record_code, record_data_json, remarks, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(id, tenantId, branchId, moduleKey, screenKey, code, JSON.stringify(body.data), body.remarks?.trim() || null, auth.claims.sub, auth.claims.sub),
             env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
               .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.created", "erp_module_record", id, JSON.stringify({moduleKey,screenKey,recordCode:code,codeReservationId:reservationId,manualOverride:Boolean(requestedCode)}))
           ]);
@@ -513,12 +529,18 @@ export default {
       if (recordId && request.method === "PUT") {
         let body: { data?:unknown; recordCode?:string; remarks?:string; status?:string };
         try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
-        const existing = await env.DB.prepare("SELECT module_key AS moduleKey, submodule_key AS screenKey FROM erp_module_records WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL").bind(recordId, tenantId).first<{moduleKey:string;screenKey:string}>();
+        const existing = await env.DB.prepare("SELECT module_key AS moduleKey, submodule_key AS screenKey, branch_id AS branchId FROM erp_module_records WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL").bind(recordId, tenantId).first<{moduleKey:string;screenKey:string;branchId:string|null}>();
         if (!existing) return json({ error: "Record not found" }, 404, cors);
         const validationError = await validateRecordData(existing.moduleKey, existing.screenKey, body.data);
         if (validationError) return json({ error: validationError }, 400, cors);
-        await env.DB.prepare("UPDATE erp_module_records SET record_data_json = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
-          .bind(JSON.stringify(body.data), body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
+        const updateData = body.data as Record<string, unknown>;
+        const nextBranchId = typeof updateData.branchId === "string" && updateData.branchId.trim() ? updateData.branchId.trim() : null;
+        if (nextBranchId) {
+          const branch = await env.DB.prepare("SELECT id FROM branches WHERE id = ? AND tenant_id = ? AND status = 'active'").bind(nextBranchId, tenantId).first();
+          if (!branch) return json({ error: "Selected branch does not belong to this company or is inactive" }, 400, cors);
+        }
+        await env.DB.prepare("UPDATE erp_module_records SET branch_id = ?, record_data_json = ?, remarks = ?, status = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ? AND tenant_id = ?")
+          .bind(nextBranchId, JSON.stringify(body.data), body.remarks?.trim() || null, body.status === "inactive" ? "inactive" : "active", auth.claims.sub, recordId, tenantId).run();
         await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(crypto.randomUUID(), tenantId, auth.claims.sub, "module_record.updated", "erp_module_record", recordId, JSON.stringify({moduleKey:existing.moduleKey,screenKey:existing.screenKey})).run();
         return json({ updated: true, id: recordId }, 200, cors);
