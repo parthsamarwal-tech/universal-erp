@@ -375,14 +375,14 @@ export default {
       const tenantId = attendanceMatch[1];
       if (request.method === "GET") {
         const date = url.searchParams.get("date") || new Date().toISOString().slice(0,10);
-        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) return json({ error: "Date must be YYYY-MM-DD" },400,cors);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: "Date must be YYYY-MM-DD" },400,cors);
         const rows = await env.DB.prepare("SELECT e.id AS employeeId,e.employee_code AS employeeCode,e.full_name AS fullName,e.department,e.designation,a.id AS attendanceId,a.status,a.check_in AS checkIn,a.check_out AS checkOut FROM employees e LEFT JOIN employee_attendance a ON a.employee_id=e.id AND a.tenant_id=e.tenant_id AND a.attendance_date=? WHERE e.tenant_id=? AND e.status='active' ORDER BY e.full_name").bind(date,tenantId).all();
         return json({ date, attendance: rows.results ?? [] },200,cors);
       }
       if (request.method === "POST") {
         let body:{employeeId?:string;date?:string;status?:string;checkIn?:string;checkOut?:string};
         try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
-        if(!body.employeeId||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.date||"")||!["present","absent","half_day"].includes(body.status||""))return json({error:"Employee, date and valid attendance status are required"},400,cors);
+        if(!body.employeeId||!/^\d{4}-\d{2}-\d{2}$/.test(body.date||"")||!["present","absent","half_day"].includes(body.status||""))return json({error:"Employee, date and valid attendance status are required"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
         const id=crypto.randomUUID();
@@ -392,7 +392,7 @@ export default {
       }
       return json({error:"Method not allowed"},405,cors);
     }
-    const leaveMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/leaves(?:\\/([a-f0-9-]+))?$/i);
+    const leaveMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/leaves(?:\/([a-f0-9-]+))?$/i);
     if (leaveMatch) {
       const tenantId=leaveMatch[1]; const leaveId=leaveMatch[2];
       if(request.method==="GET"){
@@ -402,7 +402,7 @@ export default {
       if(request.method==="POST"&&!leaveId){
         let body:{employeeId?:string;leaveType?:string;startDate?:string;endDate?:string;reason?:string};
         try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
-        if(!body.employeeId||!["casual","sick","earned","unpaid","other"].includes(body.leaveType||"")||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.startDate||"")||!/^\\d{4}-\\d{2}-\\d{2}$/.test(body.endDate||"")||body.endDate!<escape><</escape>body.startDate)return json({error:"Provide employee, leave type and a valid date range"},400,cors);
+        if(!body.employeeId||!["casual","sick","earned","unpaid","other"].includes(body.leaveType||"")||!/^\d{4}-\d{2}-\d{2}$/.test(body.startDate||"")||!/^\d{4}-\d{2}-\d{2}$/.test(body.endDate||"")||body.endDate < body.startDate)return json({error:"Provide employee, leave type and a valid date range"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
         const id=crypto.randomUUID();
