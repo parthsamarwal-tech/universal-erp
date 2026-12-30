@@ -589,10 +589,20 @@ export default {
         if(!body.employeeId||!/^\d{4}-\d{2}-\d{2}$/.test(body.date||"")||!["present","absent","half_day"].includes(body.status||""))return json({error:"Employee, date and valid attendance status are required"},400,cors);
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
-        const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO employee_attendance (id,tenant_id,employee_id,attendance_date,status,check_in,check_out,marked_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,employee_id,attendance_date) DO UPDATE SET status=excluded.status,check_in=excluded.check_in,check_out=excluded.check_out,marked_by=excluded.marked_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(id,tenantId,body.employeeId,body.date,body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub).run();
+        const existingAttendance=await env.DB.prepare("SELECT id,attendance_code AS attendanceCode FROM employee_attendance WHERE tenant_id=? AND employee_id=? AND attendance_date=?").bind(tenantId,body.employeeId,body.date).first<{id:string;attendanceCode:string|null}>();
+        let attendanceCode=existingAttendance?.attendanceCode??null;
+        if(existingAttendance){
+          await env.DB.prepare("UPDATE employee_attendance SET status=?,check_in=?,check_out=?,marked_by=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?").bind(body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub,existingAttendance.id,tenantId).run();
+        }else{
+          const id=crypto.randomUUID();
+          let generatedAttendance:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+          try{generatedAttendance=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"employee_attendance","hr","Employee Attendance",id);}
+          catch(error){return json({error:error instanceof Error?error.message:"Attendance code generation failed"},409,cors);}
+          await env.DB.batch([generatedAttendance.reservation,env.DB.prepare("INSERT INTO employee_attendance (id,tenant_id,employee_id,attendance_date,status,check_in,check_out,marked_by,attendance_code) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.date,body.status,body.checkIn||null,body.checkOut||null,auth.claims.sub,generatedAttendance.code)]);
+          attendanceCode=generatedAttendance.code;
+        }
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"attendance.marked","employee_attendance",body.employeeId,JSON.stringify({date:body.date,status:body.status})).run();
-        return json({saved:true},200,cors);
+        return json({saved:true,attendanceCode},200,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
