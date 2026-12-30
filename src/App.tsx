@@ -125,8 +125,21 @@ export default function App() {
         const membership = await api<{ tenants: Tenant[] }>(current, "/api/my/tenants");
         const tenantList = Array.isArray(membership?.tenants) ? membership.tenants : [];
         setTenants(tenantList);
-        setCompanyRole(tenantList[0]?.membership_role || "");
-        setSelected(tenantList[0]?.id || "");
+        // Open an authorized company directly with /?company=<company-slug>.
+        // A future wildcard subdomain can use the same slug resolver.
+        const requestedSlug = new URLSearchParams(window.location.search).get("company")
+          || (window.location.hostname.endsWith(".universal-erp.com")
+            ? window.location.hostname.split(".")[0]
+            : "");
+        const requestedTenant = requestedSlug
+          ? tenantList.find(tenant => tenant.slug.toLowerCase() === requestedSlug.toLowerCase())
+          : undefined;
+        const activeTenant = requestedTenant || tenantList[0];
+        setCompanyRole(activeTenant?.membership_role || "");
+        setSelected(activeTenant?.id || "");
+        if (requestedSlug && !requestedTenant) {
+          setNotice("This company URL is not linked to your account. Sign in with an authorized company account.");
+        }
       }
     } catch (error) {
       setApiStatus("API setup required");
@@ -223,7 +236,7 @@ export default function App() {
   if (!user) return <main className="login-page"><section className="login-card"><div className="brand login-brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><span className="eyebrow">SECURE WORKSPACE</span><h1>Welcome back</h1><p>Sign in to access your ERP workspace.</p><form onSubmit={login}><label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" placeholder="admin@company.com"/></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" placeholder="Enter password"/></label>{loginError && <div className="error">{loginError}</div>}<button className="primary full" disabled={busy}>{busy ? "Signing in…" : "Sign in securely"}</button></form><small className="login-foot">Authentication is managed by Firebase. Super Admin access is granted separately by secure server provisioning.</small></section></main>;
 
   return <div className="shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">U</span><div><b>Universal ERP</b><small>Business operating system</small></div></div><div className="nav-label">ADMINISTRATION</div><div className="nav active">▦　Overview</div><a className="nav" href="#companies">▣　Companies</a><a className="nav" href="#branches">⌘　Branches</a><a className="nav" href="#user-management">♙　Users & access</a><a className="nav" href="#settings">⚙　Settings</a><div className="sidebar-foot">Multi-tenant control centre</div></aside>
-    <main className="main"><header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>{role === "super_admin" ? "Super Admin Console" : "Company Admin Workspace"}</h1><p>{role === "super_admin" ? "Manage companies and their operating branches." : "Manage your company branches and team access."}</p></div><div className="account"><span>{user.email}</span>{role === "super_admin" && <button onClick={() => void connectGmail()} disabled={gmailBusy}>{gmailBusy ? "Connecting…" : "Connect Gmail"}</button>}<button onClick={() => signOut(auth)}>Sign out</button></div></header>
+    <main className="main"><header><div><span className="eyebrow">UNIVERSAL WORKSPACE</span><h1>{role === "super_admin" ? "Super Admin Console" : (tenants.find(t => t.id === selected)?.name || "Company Workspace")}</h1><p>{role === "super_admin" ? "Manage companies and their operating branches." : "Your company ERP workspace — branches, team, operations and reports."}</p></div><div className="account"><span>{user.email}</span>{role === "super_admin" && <button onClick={() => void connectGmail()} disabled={gmailBusy}>{gmailBusy ? "Connecting…" : "Connect Gmail"}</button>}<button onClick={() => signOut(auth)}>Sign out</button></div></header>
       <section className="hero admin-hero"><div><span className="pill">{role === "super_admin" ? "GLOBAL ADMINISTRATION" : "COMPANY ADMINISTRATION"}</span><h2>{role === "super_admin" ? <>One control centre.<br/>Every business.</> : <>One company.<br/>Every branch.</>}</h2><p>{role === "super_admin" ? "Provision companies, manage branch structures and monitor tenant access." : "Manage your company branches, users and day-to-day access."}</p></div><div className="hero-art"><div className="orbit o1"/><div className="orbit o2"/><div className="core">U</div></div></section>
       <div className="section-head"><div><h2>Platform status</h2><p>Live connection and current access level.</p></div><span className="status">{apiStatus}</span></div>
       {notice && <div className="notice">{notice}</div>}
