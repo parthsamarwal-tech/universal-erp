@@ -93,3 +93,20 @@ Static audit of the migration files and Worker source on `main` found:
 
 ### Phase 1 status
 `Audit findings documented — remediation pending`. Phase 1 is not marked complete because branch isolation has not yet been enforced or tested end-to-end.
+
+
+### Production D1 read-only inventory (verified 2026-12-30)
+Database: `universal-erp-db` (production D1 binding). These were read-only SELECT/count checks; no records were changed.
+- 56 application/system tables are present.
+- 2 tenant/company rows and 2 branch rows are present.
+- 6 company membership rows are present.
+- 0 branch assignment rows are currently present in `branch_members`.
+- 0 employee rows are currently present in `employees`.
+- 0 active (not soft-deleted) workbook-driven module records are currently present in `erp_module_records`.
+- 17 audit log rows are present.
+
+These counts are a snapshot, not a statement that the entire ERP has no data: module-specific business tables were not all counted in this first pass. The empty branch assignment table means branch-scoped access has no populated assignment evidence to validate against yet.
+
+### Additional Worker authorization observation
+- For non-super-admin users, the central scoped-tenant guard joins `tenant_members` to `tenants` and requires both active membership and active tenant status.
+- Super Admin is exempt from that central membership guard; this may be intentional for platform administration, but tenant suspension must still be explicitly enforced on tenant business-data endpoints. Route-by-route review is required before treating this as safe.
