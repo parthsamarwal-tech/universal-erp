@@ -344,7 +344,7 @@ export default {
       return json({ module, screens: screens.results ?? [], fields: fields.results ?? [] }, 200, cors);
     }
 
-    const moduleRecordsMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/module-records(?:\\/([a-f0-9-]+))?$/i);
+    const moduleRecordsMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-records(?:\/([a-f0-9-]+))?$/i);
     if (moduleRecordsMatch) {
       const tenantId = moduleRecordsMatch[1];
       const recordId = moduleRecordsMatch[2];
