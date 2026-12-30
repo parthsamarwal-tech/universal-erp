@@ -651,7 +651,7 @@ export default {
       const tenantId=payrollGenerateMatch[1];let body:{period?:string};
       try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
       if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(body.period||""))return json({error:"Payroll period must be YYYY-MM"},400,cors);
-      const rows=await env.DB.prepare("SELECT e.id AS employeeId,e.branch_id AS branchId,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise FROM employees e JOIN employee_salary_structures s ON s.employee_id=e.id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.status='active'").bind(tenantId).all<{employeeId:string;basicPaise:number;allowancesPaise:number;deductionsPaise:number}>();
+      const rows=await env.DB.prepare("SELECT e.id AS employeeId,e.branch_id AS branchId,s.basic_paise AS basicPaise,s.allowances_paise AS allowancesPaise,s.deductions_paise AS deductionsPaise FROM employees e JOIN employee_salary_structures s ON s.employee_id=e.id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=? AND e.status='active'").bind(tenantId).all<{employeeId:string;branchId:string|null;basicPaise:number;allowancesPaise:number;deductionsPaise:number}>();
       let created=0,skipped=0;
       for(const row of rows.results??[]){
         const net=row.basicPaise+row.allowancesPaise-row.deductionsPaise;
