@@ -479,7 +479,7 @@ export default {
     }
 
 
-    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements|ageing|ledger))?$/i);
+    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements|ageing|ledger|fixed-assets))?$/i);
     if(financeMatch){
       const tenantId=financeMatch[1],financeResource=financeMatch[2]||"overview";
       if(financeResource==="cost-centres"){
@@ -489,6 +489,26 @@ export default {
       if(financeResource==="budgets"){
         if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
         if(request.method==="POST"){let b:{period?:string;accountId?:string;budgetPaise?:number;costCentreId?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period||"")||!b.accountId||!Number.isSafeInteger(b.budgetPaise)||b.budgetPaise!<0)return json({error:"Valid month, account and non-negative budget required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||!["income","expense"].includes(account.account_type))return json({error:"Budget account must be income or expense"},400,cors);if(b.costCentreId){const c=await env.DB.prepare("SELECT id FROM finance_cost_centres WHERE id=? AND tenant_id=? AND status='active'").bind(b.costCentreId,tenantId).first();if(!c)return json({error:"Cost centre not found"},404,cors);}const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO finance_budgets (id,tenant_id,period,account_id,budget_paise,cost_centre_id,notes,created_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,period,account_id,cost_centre_id) DO UPDATE SET budget_paise=excluded.budget_paise,notes=excluded.notes").bind(id,tenantId,b.period,b.accountId,b.budgetPaise,b.costCentreId||null,b.notes?.trim()||null,auth.claims.sub).run();}catch{return json({error:"Budget could not be saved"},409,cors);}return json({saved:true},200,cors);}
+      }
+      if(financeResource==="fixed-assets"){
+        if(request.method==="GET"){
+          const assets=await env.DB.prepare("SELECT f.id,f.asset_code AS assetCode,f.name,f.category,f.purchase_date AS purchaseDate,f.cost_paise AS costPaise,f.residual_paise AS residualPaise,f.useful_life_months AS usefulLifeMonths,f.status,a.name AS assetAccountName,COALESCE((SELECT SUM(d.amount_paise) FROM finance_asset_depreciation d WHERE d.tenant_id=f.tenant_id AND d.asset_id=f.id),0) AS accumulatedDepreciationPaise FROM finance_fixed_assets f JOIN finance_accounts a ON a.id=f.asset_account_id AND a.tenant_id=f.tenant_id WHERE f.tenant_id=? ORDER BY f.asset_code").bind(tenantId).all();
+          const schedule=await env.DB.prepare("SELECT d.id,d.asset_id AS assetId,f.asset_code AS assetCode,f.name,d.period,d.amount_paise AS amountPaise,d.journal_entry_id AS journalEntryId FROM finance_asset_depreciation d JOIN finance_fixed_assets f ON f.id=d.asset_id AND f.tenant_id=d.tenant_id WHERE d.tenant_id=? ORDER BY d.period DESC LIMIT 500").bind(tenantId).all();
+          return json({assets:assets.results??[],schedule:schedule.results??[]},200,cors);
+        }
+        if(request.method==="POST"){
+          let b:{assetCode?:string;name?:string;category?:string;purchaseDate?:string;costPaise?:number;residualPaise?:number;usefulLifeMonths?:number;assetAccountId?:string;accumulatedDepreciationAccountId?:string;depreciationExpenseAccountId?:string};
+          try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+          if(!/^[A-Za-z0-9_-]{2,32}$/.test(b.assetCode||"")||!b.name?.trim()||!b.category?.trim()||!/^\\d{4}-\\d{2}-\\d{2}$/.test(b.purchaseDate||"")||!Number.isSafeInteger(b.costPaise)||b.costPaise!<=0||!Number.isSafeInteger(b.residualPaise??0)||(b.residualPaise??0)<0||(b.residualPaise??0)>=b.costPaise!||!Number.isInteger(b.usefulLifeMonths)||b.usefulLifeMonths!<1||b.usefulLifeMonths!>1200||!b.assetAccountId||!b.accumulatedDepreciationAccountId||!b.depreciationExpenseAccountId)return json({error:"Valid asset details, cost, residual value, useful life and three accounts required"},400,cors);
+          const ids=[b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId];
+          const rows=await env.DB.prepare("SELECT id,account_type AS accountType FROM finance_accounts WHERE tenant_id=? AND status='active' AND id IN (?,?,?)").bind(tenantId,...ids).all<{id:string;accountType:string}>();
+          if(rows.results?.length!==3||new Set(ids).size!==3)return json({error:"Select three different active accounts from this company"},400,cors);
+          const byId=new Map(rows.results.map(x=>[x.id,x.accountType]));
+          if(byId.get(ids[0])!=="asset"||byId.get(ids[1])!=="liability"||byId.get(ids[2])!=="expense")return json({error:"Asset account must be asset, accumulated depreciation account liability, and depreciation expense account expense"},400,cors);
+          const id=crypto.randomUUID();
+          try{await env.DB.prepare("INSERT INTO finance_fixed_assets (id,tenant_id,asset_code,name,category,purchase_date,cost_paise,residual_paise,useful_life_months,asset_account_id,accumulated_depreciation_account_id,depreciation_expense_account_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.assetCode.trim().toUpperCase(),b.name.trim(),b.category.trim(),b.purchaseDate,b.costPaise,b.residualPaise??0,b.usefulLifeMonths,b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId,auth.claims.sub).run();}catch{return json({error:"Asset code already exists or asset could not be saved"},409,cors);}
+          return json({created:true,id},201,cors);
+        }
       }
       if(financeResource==="ageing"&&request.method==="GET"){
         const asOf=url.searchParams.get("asOf")||new Date().toISOString().slice(0,10);
