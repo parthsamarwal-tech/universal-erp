@@ -4,6 +4,7 @@ import { auth } from "./firebase";
 import UserManagement from "./UserManagement";
 import EmployeeManagement from "./EmployeeManagement";
 import AttendanceManagement from "./AttendanceManagement";
+import PayrollManagement from "./PayrollManagement";
 
 type Tenant = { id: string; name: string; slug: string; status: "active" | "suspended"; created_at?: string; membership_role?: string };
 type Branch = { id: string; tenantId: string; name: string; code: string; address?: string | null; status: string };
@@ -221,6 +222,7 @@ export default function App() {
         {selected && (role === "super_admin" || ["owner", "admin"].includes(companyRole)) && <section className="panel" id="audit-logs"><div className="panel-heading"><div><h2>Audit log</h2><p>Recent company-level security and administration activity.</p></div><span className="module-icon c2">◷</span></div>{auditLogs.length ? <div className="branch-list">{auditLogs.map(log => <div className="branch-row" key={log.id}><div><b>{log.action.replace(/\./g, " ")}</b><small>{log.actorEmail || "System"} · {log.entityType}{log.entityId ? ` · ${log.entityId}` : ""}</small></div><span>{new Date(log.createdAt).toLocaleString()}</span></div>)}</div> : <p className="empty">No audit events recorded yet. New branch, invitation and membership changes will appear here.</p>}</section>}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <EmployeeManagement user={user} tenantId={selected} />}
         {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <AttendanceManagement user={user} tenantId={selected} />}
+        {selected && user && (role === "super_admin" || ["owner","admin","manager"].includes(companyRole)) && <PayrollManagement user={user} tenantId={selected} />}
         <section id="user-management" className="user-management-anchor">{selected && user ? <UserManagement user={user} tenantId={selected} /> : <article className="panel"><div className="panel-heading"><div><h2>User management</h2><p>Select a company first to manage its users and access.</p></div><span className="module-icon c4">♙</span></div><div className="tenant-list">{tenants.length ? tenants.map(t => <div className="tenant-row" key={t.id}><button className="tenant-select" onClick={() => setSelected(t.id)}><b>{t.name}</b><small>{t.slug}</small></button><span className={`tenant-state ${t.status}`}>{t.status}</span></div>) : <p className="empty">Create a company before adding users.</p>}</div></article>}</section>
       </>}
       <footer>Universal ERP · {role === "super_admin" ? "Super Admin" : "Company Admin"} workspace · Firebase + Cloudflare D1</footer>
