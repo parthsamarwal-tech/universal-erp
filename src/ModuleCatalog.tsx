@@ -4,7 +4,7 @@ import type { User } from "firebase/auth";
 type Module = { moduleKey:string; moduleName:string; category:string; description:string|null; screenCount:number; fieldCount:number };
 type Screen = { screenKey:string; screenName:string; fieldCount:number };
 type Field = { fieldKey:string; fieldLabel:string; dataType:string; required:number; optionsJson:string|null; validationJson:string|null; displayOrder:number };
-const API=(import.meta.env.VITE_API_BASE_URL||"").replace(/\\/$/,"");
+const API=(import.meta.env.VITE_API_BASE_URL||"").replace(/\/$/,"");
 export default function ModuleCatalog({user,tenantId}:{user:User;tenantId:string}) {
  const [modules,setModules]=useState<Module[]>([]),[screens,setScreens]=useState<Screen[]>([]),[fields,setFields]=useState<Field[]>([]);
  const [moduleKey,setModuleKey]=useState(""),[screenKey,setScreenKey]=useState(""),[loading,setLoading]=useState(true),[error,setError]=useState("");
