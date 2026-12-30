@@ -144,7 +144,8 @@ function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:str
  if(s.custom_pattern)return s.custom_pattern.replace(/\{(prefix|module|company|branch|year|date|sequence|suffix)\}/g,(_m,k:string)=>v[k]??"");
  return [s.prefix,s.module_prefix,t.company,t.branch,t.year,t.date,serial,s.suffix].filter(Boolean).join(s.separator);
 }
-\nexport default {
+
+export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get("Origin");
     // Keep the production Pages origin explicitly allowlisted; normalize dashboard values
@@ -379,7 +380,8 @@ function renderGeneratedCode(s:CodeSetting,n:number,t:{company:string;branch:str
       try{await env.DB.prepare("INSERT INTO generated_codes (id,tenant_id,branch_id,entity_key,scope_key,sequence_value,code,status,reserved_by) VALUES (?,?,?,?,?,?,?,'reserved',?)").bind(id,tenantId,branchId,entity,scope,seq.allocated,code,auth.claims.sub).run();}catch{return json({error:"Code reservation conflict; request a fresh code"},409,cors);}
       return json({code,reservationId:id,entityKey:entity,sequence:seq.allocated,status:"reserved"},201,cors);
     }
-\n    const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
+
+    const moduleCatalogMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/module-catalog$/i);
     if (moduleCatalogMatch && request.method === "GET") {
       const tenantId = moduleCatalogMatch[1];
       const moduleKey = (url.searchParams.get("module") || "").trim();
