@@ -478,6 +478,43 @@ export default {
       return json({error:"Method not allowed"},405,cors);
     }
 
+
+    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/transactions)?$/i);
+    if(financeMatch){
+      const tenantId=financeMatch[1];
+      const defaults=[
+        ["1000","Cash","asset","debit"],["1010","Bank","asset","debit"],
+        ["4000","Sales & Service Income","income","credit"],["4010","Other Income","income","credit"],
+        ["5000","Operating Expenses","expense","debit"],["5010","Salaries & Wages","expense","debit"],
+        ["2000","Accounts Payable","liability","credit"],["3000","Owner Capital","equity","credit"]
+      ] as const;
+      const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM finance_accounts WHERE tenant_id=?").bind(tenantId).first<{total:number}>();
+      if(!count?.total){
+        for(const [code,name,type,balance] of defaults) await env.DB.prepare("INSERT OR IGNORE INTO finance_accounts (id,tenant_id,code,name,account_type,normal_balance,is_system) VALUES (?,?,?,?,?,?,1)").bind(crypto.randomUUID(),tenantId,code,name,type,balance).run();
+      }
+      if(request.method==="GET"){
+        const accounts=await env.DB.prepare("SELECT id,code,name,account_type AS accountType,normal_balance AS normalBalance,is_system AS isSystem FROM finance_accounts WHERE tenant_id=? AND status='active' ORDER BY code").bind(tenantId).all();
+        const period=url.searchParams.get("period")||new Date().toISOString().slice(0,7);
+        if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))return json({error:"Period must be YYYY-MM"},400,cors);
+        const transactions=await env.DB.prepare("SELECT j.id,j.entry_date AS date,j.entry_type AS type,j.amount_paise AS amountPaise,j.memo,j.reference,d.name AS debitAccount,c.name AS creditAccount FROM finance_journal_entries j JOIN finance_accounts d ON d.id=j.debit_account_id AND d.tenant_id=j.tenant_id JOIN finance_accounts c ON c.id=j.credit_account_id AND c.tenant_id=j.tenant_id WHERE j.tenant_id=? AND substr(j.entry_date,1,7)=? ORDER BY j.entry_date DESC,j.created_at DESC LIMIT 300").bind(tenantId,period).all();
+        const totals=await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN entry_type='income' THEN amount_paise ELSE 0 END),0) AS incomePaise,COALESCE(SUM(CASE WHEN entry_type='expense' THEN amount_paise ELSE 0 END),0) AS expensePaise FROM finance_journal_entries WHERE tenant_id=? AND substr(entry_date,1,7)=?").bind(tenantId,period).first<{incomePaise:number;expensePaise:number}>();
+        return json({accounts:accounts.results??[],transactions:transactions.results??[],summary:{incomePaise:totals?.incomePaise??0,expensePaise:totals?.expensePaise??0,profitPaise:(totals?.incomePaise??0)-(totals?.expensePaise??0),period}},200,cors);
+      }
+      if(request.method==="POST"){
+        let body:{date?:string;type?:string;amountPaise?:number;memo?:string;reference?:string;cashAccountId?:string;categoryAccountId?:string};
+        try{body=await request.json() as typeof body;}catch{return json({error:"Invalid JSON body"},400,cors);}
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(body.date||"")||!["income","expense"].includes(body.type||"")||!Number.isSafeInteger(body.amountPaise)||!(body.amountPaise!>0)||!body.cashAccountId||!body.categoryAccountId)return json({error:"Date, type, positive amount and both accounts are required"},400,cors);
+        const cash=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(body.cashAccountId,tenantId).first<{id:string;account_type:string}>();
+        const category=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(body.categoryAccountId,tenantId).first<{id:string;account_type:string}>();
+        if(!cash||!category||cash.id===category.id||!["asset"].includes(cash.account_type)||category.account_type!==(body.type==="income"?"income":"expense"))return json({error:"Choose a Cash/Bank account and a matching income/expense category"},400,cors);
+        const id=crypto.randomUUID(),debit=body.type==="income"?cash.id:category.id,credit=body.type==="income"?category.id:cash.id;
+        await env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,body.date,body.type,body.amountPaise,debit,credit,body.memo?.trim()||null,body.reference?.trim()||null,auth.claims.sub).run();
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance."+body.type,"finance_journal_entry",id,JSON.stringify({amountPaise:body.amountPaise,date:body.date})).run();
+        return json({created:true,id},201,cors);
+      }
+      return json({error:"Method not allowed"},405,cors);
+    }
+
     const employeeCollectionMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/employees$/i);
     if (employeeCollectionMatch) {
       const tenantId = employeeCollectionMatch[1];
