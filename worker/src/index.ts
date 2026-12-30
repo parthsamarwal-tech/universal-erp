@@ -1236,6 +1236,9 @@ export default {
       try { body = await request.json() as { email?: string; role?: string }; } catch { return json({ error: "Invalid JSON body" }, 400, cors); }
       const email = body.email?.trim().toLowerCase() ?? "";
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !validRole(body.role)) return json({ error: "Provide a valid email and tenant role" }, 400, cors);
+      const actor = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(memberMatch[1], auth.claims.sub).first<{ role: string }>();
+      if (!actor || !["owner", "admin"].includes(actor.role)) return json({ error: "Only company owners and admins can invite users" }, 403, cors);
+      if (["owner", "admin"].includes(body.role) && actor.role !== "owner" && !isSuperAdmin) return json({ error: "Only the company owner can invite an owner or admin" }, 403, cors);
       const tenant = await env.DB.prepare("SELECT id, name FROM tenants WHERE id = ?").bind(memberMatch[1]).first<{ id: string; name: string }>();
       if (!tenant) return json({ error: "Company not found" }, 404, cors);
       // Never attach a company role to an arbitrary Firebase UID when duplicate
@@ -1324,8 +1327,12 @@ export default {
       if (body.role !== undefined && !validRole(body.role)) return json({ error: "Invalid tenant role" }, 400, cors);
       if (body.status !== undefined && body.status !== "active" && body.status !== "disabled") return json({ error: "Status must be active or disabled" }, 400, cors);
       if (body.role === undefined && body.status === undefined) return json({ error: "No changes supplied" }, 400, cors);
+      const actor = isSuperAdmin ? { role: "owner" } : await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ? AND status = 'active'").bind(memberRoleMatch[1], auth.claims.sub).first<{ role: string }>();
+      if (!actor || !["owner", "admin"].includes(actor.role)) return json({ error: "Only company owners and admins can manage users" }, 403, cors);
       const target = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id = ? AND uid = ?").bind(memberRoleMatch[1], memberRoleMatch[2]).first<{ role: string }>();
       if (!target) return json({ error: "User membership not found" }, 404, cors);
+      if ((body.role === "owner" || body.role === "admin") && actor.role !== "owner" && !isSuperAdmin) return json({ error: "Only the company owner can assign owner or admin roles" }, 403, cors);
+      if ((target.role === "owner" || target.role === "admin") && actor.role !== "owner" && !isSuperAdmin) return json({ error: "Only the company owner can change an owner or admin account" }, 403, cors);
       if (target.role === "owner" && ((body.role !== undefined && body.role !== "owner") || body.status === "disabled")) return json({ error: "Transfer ownership before changing or disabling the owner" }, 409, cors);
       await env.DB.prepare("UPDATE tenant_members SET role = COALESCE(?, role), status = COALESCE(?, status) WHERE tenant_id = ? AND uid = ?").bind(body.role ?? null, body.status ?? null, memberRoleMatch[1], memberRoleMatch[2]).run();
       await env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, actor_uid, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), memberRoleMatch[1], auth.claims.sub, "membership.updated", "user", memberRoleMatch[2], JSON.stringify(body)).run();
