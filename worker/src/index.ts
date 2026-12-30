@@ -1010,18 +1010,30 @@ export default {
         try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
         const id=crypto.randomUUID();
         if(resource==="categories"){
-          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
-          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>100)return json({error:"Valid category code and name required"},400,cors);
-          try{await env.DB.prepare("INSERT INTO inventory_categories (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,code,name).run();}catch{return json({error:"Duplicate category code/name"},409,cors);}
+          const name=b.name?.trim()||"";
+          if(name.length<2||name.length>100)return json({error:"Valid category name required"},400,cors);
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_category","inventory","Inventory Category",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_categories (id,tenant_id,code,name) VALUES (?,?,?,?)").bind(id,tenantId,generated.code,name)]);
+            b.code=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Category code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Category could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="warehouses"){
-          const code=b.code?.trim().toUpperCase()||"",name=b.name?.trim()||"";
-          if(!/^[A-Z0-9_-]{2,24}$/.test(code)||name.length<2||name.length>120)return json({error:"Valid warehouse code and name required"},400,cors);
-          try{await env.DB.prepare("INSERT INTO inventory_warehouses (id,tenant_id,code,name,address) VALUES (?,?,?,?,?)").bind(id,tenantId,code,name,b.address?.trim()||null).run();}catch{return json({error:"Duplicate warehouse code"},409,cors);}
+          const name=b.name?.trim()||"";
+          if(name.length<2||name.length>120)return json({error:"Valid warehouse name required"},400,cors);
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_warehouse","inventory","Warehouse",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_warehouses (id,tenant_id,code,name,address) VALUES (?,?,?,?,?)").bind(id,tenantId,generated.code,name,b.address?.trim()||null)]);
+            b.code=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Warehouse code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Warehouse could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="products"){
-          const sku=b.sku?.trim().toUpperCase()||"",name=b.name?.trim()||"",unit=b.unit?.trim()||"pcs",reorder=b.reorderLevel??0;
-          if(!/^[A-Z0-9_-]{2,32}$/.test(sku)||name.length<2||name.length>160||unit.length>24||!Number.isFinite(reorder)||reorder<0)return json({error:"Valid SKU, product name, unit and reorder level required"},400,cors);
+          const name=b.name?.trim()||"",unit=b.unit?.trim()||"pcs",reorder=b.reorderLevel??0;
+          if(name.length<2||name.length>160||unit.length>24||!Number.isFinite(reorder)||reorder<0)return json({error:"Valid product name, unit and reorder level required"},400,cors);
           if(b.categoryId){const cat=await env.DB.prepare("SELECT id FROM inventory_categories WHERE id=? AND tenant_id=? AND status='active'").bind(b.categoryId,tenantId).first();if(!cat)return json({error:"Category not found in this company"},404,cors);}
-          try{await env.DB.prepare("INSERT INTO inventory_products (id,tenant_id,sku,name,category_id,unit,reorder_level) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,sku,name,b.categoryId||null,unit,reorder).run();}catch{return json({error:"Duplicate SKU or invalid product"},409,cors);}
+          try{
+            const generated=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"inventory_product","inventory","Product",id);
+            await env.DB.batch([generated.reservation,env.DB.prepare("INSERT INTO inventory_products (id,tenant_id,sku,name,category_id,unit,reorder_level) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,generated.code,name,b.categoryId||null,unit,reorder)]);
+            b.sku=generated.code;
+          }catch(error){const message=error instanceof Error?error.message:"";if(message==="AUTO_CODE_DISABLED")return json({error:"Product code generation is disabled in Code Generation Settings"},409,cors);return json({error:"Product could not be saved or its code could not be generated"},409,cors);}
         }else if(resource==="movements"){
           const qty=b.quantity,typ=b.type,unitCost=b.unitCostPaise??0;
           if(!b.productId||!b.warehouseId||!["opening","in","out"].includes(typ||"")||!Number.isFinite(qty)||!(qty!>0)||!Number.isSafeInteger(unitCost)||unitCost<0)return json({error:"Valid product, warehouse, movement, quantity and unit cost required"},400,cors);
@@ -1037,7 +1049,7 @@ export default {
           return json({created:true,id},201,cors);
         }else{return json({error:"Unknown inventory resource"},404,cors);}
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"inventory."+resource+".created","inventory_"+resource,id,JSON.stringify({code:b.code||b.sku,name:b.name})).run();
-        return json({created:true,id},201,cors);
+        return json({created:true,id,code:b.code,sku:b.sku},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
     }
