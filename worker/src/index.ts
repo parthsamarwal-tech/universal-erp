@@ -325,6 +325,25 @@ export default {
       }
     }
 
+    const moduleCatalogMatch = url.pathname.match(/^\\/api\\/admin\\/tenants\\/([a-f0-9-]+)\\/module-catalog$/i);
+    if (moduleCatalogMatch && request.method === "GET") {
+      const tenantId = moduleCatalogMatch[1];
+      const moduleKey = (url.searchParams.get("module") || "").trim();
+      const modules = await env.DB.prepare(`SELECT m.id, m.module_key AS moduleKey, m.module_name AS moduleName, m.category, m.description,
+        COUNT(DISTINCT f.submodule_key) AS screenCount, COUNT(f.id) AS fieldCount
+        FROM erp_module_definitions m LEFT JOIN erp_module_field_definitions f ON f.module_id = m.id AND f.active = 1
+        WHERE m.active = 1 GROUP BY m.id ORDER BY m.category, m.module_name`).all();
+      if (!moduleKey) return json({ modules: modules.results ?? [] }, 200, cors);
+      const module = await env.DB.prepare("SELECT id, module_key AS moduleKey, module_name AS moduleName FROM erp_module_definitions WHERE module_key = ? AND active = 1").bind(moduleKey).first<{id:string;moduleKey:string;moduleName:string}>();
+      if (!module) return json({ error: "Module not found" }, 404, cors);
+      const screens = await env.DB.prepare(`SELECT submodule_key AS screenKey, submodule_name AS screenName, COUNT(*) AS fieldCount
+        FROM erp_module_field_definitions WHERE module_id = ? AND active = 1 GROUP BY submodule_key, submodule_name ORDER BY MIN(display_order), submodule_name`).bind(module.id).all();
+      const screenKey = (url.searchParams.get("screen") || "").trim();
+      const fields = screenKey ? await env.DB.prepare(`SELECT field_key AS fieldKey, field_label AS fieldLabel, data_type AS dataType, required, options_json AS optionsJson, validation_json AS validationJson, display_order AS displayOrder
+        FROM erp_module_field_definitions WHERE module_id = ? AND submodule_key = ? AND active = 1 ORDER BY display_order, field_label`).bind(module.id, screenKey).all() : { results: [] };
+      return json({ module, screens: screens.results ?? [], fields: fields.results ?? [] }, 200, cors);
+    }
+
     const departmentMatch = url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/departments$/i);
     if (departmentMatch) {
       const tenantId = departmentMatch[1];
