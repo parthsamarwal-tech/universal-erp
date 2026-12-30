@@ -479,7 +479,7 @@ export default {
     }
 
 
-    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements|ageing|ledger|fixed-assets))?$/i);
+    const financeMatch=url.pathname.match(/^\/api\/admin\/tenants\/([a-f0-9-]+)\/finance(?:\/(transactions|budgets|cost-centres|reconcile|statements|ageing|ledger|fixed-assets|depreciation))?$/i);
     if(financeMatch){
       const tenantId=financeMatch[1],financeResource=financeMatch[2]||"overview";
       if(financeResource==="cost-centres"){
@@ -489,6 +489,23 @@ export default {
       if(financeResource==="budgets"){
         if(request.method==="GET"){const r=await env.DB.prepare("SELECT b.id,b.period,b.account_id AS accountId,a.code AS accountCode,a.name AS accountName,b.budget_paise AS budgetPaise,b.cost_centre_id AS costCentreId,c.name AS costCentreName,b.notes FROM finance_budgets b JOIN finance_accounts a ON a.id=b.account_id AND a.tenant_id=b.tenant_id LEFT JOIN finance_cost_centres c ON c.id=b.cost_centre_id AND c.tenant_id=b.tenant_id WHERE b.tenant_id=? ORDER BY b.period DESC,a.code LIMIT 500").bind(tenantId).all();return json({budgets:r.results??[]},200,cors);}
         if(request.method==="POST"){let b:{period?:string;accountId?:string;budgetPaise?:number;costCentreId?:string|null;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(b.period||"")||!b.accountId||!Number.isSafeInteger(b.budgetPaise)||b.budgetPaise!<0)return json({error:"Valid month, account and non-negative budget required"},400,cors);const account=await env.DB.prepare("SELECT id,account_type FROM finance_accounts WHERE id=? AND tenant_id=? AND status='active'").bind(b.accountId,tenantId).first<{id:string;account_type:string}>();if(!account||!["income","expense"].includes(account.account_type))return json({error:"Budget account must be income or expense"},400,cors);if(b.costCentreId){const c=await env.DB.prepare("SELECT id FROM finance_cost_centres WHERE id=? AND tenant_id=? AND status='active'").bind(b.costCentreId,tenantId).first();if(!c)return json({error:"Cost centre not found"},404,cors);}const id=crypto.randomUUID();try{await env.DB.prepare("INSERT INTO finance_budgets (id,tenant_id,period,account_id,budget_paise,cost_centre_id,notes,created_by) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,period,account_id,cost_centre_id) DO UPDATE SET budget_paise=excluded.budget_paise,notes=excluded.notes").bind(id,tenantId,b.period,b.accountId,b.budgetPaise,b.costCentreId||null,b.notes?.trim()||null,auth.claims.sub).run();}catch{return json({error:"Budget could not be saved"},409,cors);}return json({saved:true},200,cors);}
+      }
+      if(financeResource==="depreciation"&&request.method==="POST"){
+        let b:{assetId?:string;period?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
+        if(!b.assetId||!/^\\d{4}-(0[1-9]|1[0-2])$/.test(b.period||""))return json({error:"Asset and valid depreciation period required"},400,cors);
+        const asset=await env.DB.prepare("SELECT id,cost_paise AS cost,residual_paise AS residual,useful_life_months AS life,purchase_date AS purchaseDate,asset_account_id AS assetAccount,accumulated_depreciation_account_id AS accumulatedAccount,depreciation_expense_account_id AS expenseAccount,status FROM finance_fixed_assets WHERE id=? AND tenant_id=?").bind(b.assetId,tenantId).first<any>();
+        if(!asset||asset.status!=="active")return json({error:"Active fixed asset not found"},404,cors);
+        if(b.period<asset.purchaseDate.slice(0,7))return json({error:"Depreciation period cannot be before purchase"},400,cors);
+        const prior=await env.DB.prepare("SELECT COALESCE(SUM(amount_paise),0) AS total FROM finance_asset_depreciation WHERE tenant_id=? AND asset_id=?").bind(tenantId,asset.id).first<{total:number}>();
+        const remaining=asset.cost-asset.residual-(prior?.total??0),monthly=Math.ceil((asset.cost-asset.residual)/asset.life),amount=Math.min(remaining,monthly);
+        if(amount<=0)return json({error:"Asset is fully depreciated"},409,cors);
+        const id=crypto.randomUUID(),journalId=crypto.randomUUID(),date=b.period+"-01";
+        try{await env.DB.batch([
+          env.DB.prepare("INSERT INTO finance_journal_entries (id,tenant_id,entry_date,entry_type,amount_paise,debit_account_id,credit_account_id,memo,reference,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(journalId,tenantId,date,"expense",amount,asset.expenseAccount,asset.accumulatedAccount,"Monthly depreciation","DEP-"+asset.id+"-"+b.period,auth.claims.sub),
+          env.DB.prepare("INSERT INTO finance_asset_depreciation (id,tenant_id,asset_id,period,amount_paise,journal_entry_id,created_by) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,asset.id,b.period,amount,journalId,auth.claims.sub)
+        ]);}catch{return json({error:"Depreciation already posted for this period or posting failed"},409,cors);}
+        await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"finance.asset.depreciation.posted","finance_fixed_asset",asset.id,JSON.stringify({period:b.period,amountPaise:amount,journalId})).run();
+        return json({posted:true,amountPaise:amount,journalEntryId:journalId},201,cors);
       }
       if(financeResource==="fixed-assets"){
         if(request.method==="GET"){
@@ -504,7 +521,7 @@ export default {
           const rows=await env.DB.prepare("SELECT id,account_type AS accountType FROM finance_accounts WHERE tenant_id=? AND status='active' AND id IN (?,?,?)").bind(tenantId,...ids).all<{id:string;accountType:string}>();
           if(rows.results?.length!==3||new Set(ids).size!==3)return json({error:"Select three different active accounts from this company"},400,cors);
           const byId=new Map(rows.results.map(x=>[x.id,x.accountType]));
-          if(byId.get(ids[0])!=="asset"||byId.get(ids[1])!=="liability"||byId.get(ids[2])!=="expense")return json({error:"Asset account must be asset, accumulated depreciation account liability, and depreciation expense account expense"},400,cors);
+          if(byId.get(ids[0])!=="asset"||byId.get(ids[1])!=="asset"||byId.get(ids[2])!=="expense")return json({error:"Asset account must be asset, accumulated depreciation account asset, and depreciation expense account expense"},400,cors);
           const id=crypto.randomUUID();
           try{await env.DB.prepare("INSERT INTO finance_fixed_assets (id,tenant_id,asset_code,name,category,purchase_date,cost_paise,residual_paise,useful_life_months,asset_account_id,accumulated_depreciation_account_id,depreciation_expense_account_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.assetCode.trim().toUpperCase(),b.name.trim(),b.category.trim(),b.purchaseDate,b.costPaise,b.residualPaise??0,b.usefulLifeMonths,b.assetAccountId,b.accumulatedDepreciationAccountId,b.depreciationExpenseAccountId,auth.claims.sub).run();}catch{return json({error:"Asset code already exists or asset could not be saved"},409,cors);}
           return json({created:true,id},201,cors);
