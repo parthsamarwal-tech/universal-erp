@@ -610,7 +610,10 @@ export default {
         const employee=await env.DB.prepare("SELECT id FROM employees WHERE id=? AND tenant_id=? AND status='active'").bind(body.employeeId,tenantId).first();
         if(!employee)return json({error:"Active employee not found in this company"},404,cors);
         const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO leave_requests (id,tenant_id,employee_id,leave_type,start_date,end_date,reason) VALUES (?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.leaveType,body.startDate,body.endDate,body.reason?.trim()||null).run();
+        let generatedLeave:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedLeave=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"leave_request","hr","Leave Request",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Leave code generation failed"},409,cors);}
+        await env.DB.batch([generatedLeave.reservation,env.DB.prepare("INSERT INTO leave_requests (id,tenant_id,employee_id,leave_type,start_date,end_date,reason,leave_code) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,body.employeeId,body.leaveType,body.startDate,body.endDate,body.reason?.trim()||null,generatedLeave.code)]);
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"leave.requested","leave_request",id,JSON.stringify({employeeId:body.employeeId,startDate:body.startDate,endDate:body.endDate})).run();
         return json({created:true,id},201,cors);
       }
@@ -1008,7 +1011,10 @@ export default {
         let b:{leadId?:string;activityType?:string;subject?:string;activityDate?:string;notes?:string};try{b=await request.json() as typeof b;}catch{return json({error:"Invalid JSON"},400,cors);}
         if(!b.leadId||!["call","email","meeting","note","task"].includes(b.activityType||"")||!b.subject?.trim()||b.subject.length>180||!/^\d{4}-\d{2}-\d{2}$/.test(b.activityDate||""))return json({error:"Valid lead, activity, subject and date required"},400,cors);
         const lead=await env.DB.prepare("SELECT id FROM crm_leads WHERE id=? AND tenant_id=?").bind(b.leadId,tenantId).first();if(!lead)return json({error:"Lead not found in this company"},404,cors);
-        const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO crm_activities (id,tenant_id,lead_id,activity_type,subject,activity_date,notes,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id,tenantId,b.leadId,b.activityType,b.subject.trim(),b.activityDate,b.notes?.trim()||null,auth.claims.sub).run();
+        const id=crypto.randomUUID();let generatedActivity:Awaited<ReturnType<typeof prepareGeneratedCode>>;
+        try{generatedActivity=await prepareGeneratedCode(env,tenantId,auth.claims.sub,"crm_activity","crm","CRM Activity",id);}
+        catch(error){return json({error:error instanceof Error?error.message:"Activity code generation failed"},409,cors);}
+        await env.DB.batch([generatedActivity.reservation,env.DB.prepare("INSERT INTO crm_activities (id,tenant_id,lead_id,activity_type,subject,activity_date,notes,created_by,activity_code) VALUES (?,?,?,?,?,?,?,?,?)").bind(id,tenantId,b.leadId,b.activityType,b.subject.trim(),b.activityDate,b.notes?.trim()||null,auth.claims.sub,generatedActivity.code)]);
         await env.DB.prepare("INSERT INTO audit_logs (id,tenant_id,actor_uid,action,entity_type,entity_id,details) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),tenantId,auth.claims.sub,"crm.activity.created","crm_activity",id,JSON.stringify({leadId:b.leadId,type:b.activityType})).run();return json({created:true,id},201,cors);
       }
       return json({error:"Method not allowed"},405,cors);
