@@ -475,12 +475,24 @@ export default {
           if (!branch) return json({ error: "Invalid branch for this company" }, 400, cors);
           branchId = branch.id; branchCode = branch.code;
         }
+        const requestedCode = typeof body.recordCode === "string" ? body.recordCode.trim() : "";
+        if (requestedCode) {
+          const membership = await env.DB.prepare("SELECT role FROM tenant_members WHERE tenant_id=? AND uid=? AND status='active'")
+            .bind(tenantId, auth.claims.sub).first<{role:string}>();
+          if (setting.allow_manual_override !== 1 || !membership || !["owner","admin"].includes(membership.role)) {
+            return json({ error: "Manual code override is not enabled or you do not have permission" }, 403, cors);
+          }
+          if (requestedCode.length < 2 || requestedCode.length > 80 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(requestedCode)) {
+            return json({ error: "Manual code must be 2-80 characters and contain only letters, numbers, dot, underscore, slash or hyphen" }, 400, cors);
+          }
+        }
         const parts = codeDateParts(new Date(), setting.reset_frequency, setting.include_year, setting.date_format);
         const scope = (setting.reset_frequency === "never" ? "all" : parts.scope) + (branchId ? ":branch:" + branchId : "");
         const sequence = await env.DB.prepare("INSERT INTO code_generation_sequences (tenant_id, entity_key, scope_key, next_value) VALUES (?, ?, ?, 2) ON CONFLICT(tenant_id, entity_key, scope_key) DO UPDATE SET next_value = code_generation_sequences.next_value + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') RETURNING next_value - 1 AS allocated")
           .bind(tenantId, entityKey, scope).first<{allocated:number}>();
         if (!sequence?.allocated) return json({ error: "Automatic code allocation failed; retry the request." }, 503, cors);
-        const code = renderGeneratedCode(setting, sequence.allocated, { company: setting.company_prefix, branch: setting.branch_prefix || branchCode, year: parts.year, date: parts.date });
+        const generatedCode = renderGeneratedCode(setting, sequence.allocated, { company: setting.company_prefix, branch: setting.branch_prefix || branchCode, year: parts.year, date: parts.date });
+        const code = requestedCode || generatedCode;
         const id = crypto.randomUUID(), reservationId = crypto.randomUUID();
         try {
           await env.DB.batch([
