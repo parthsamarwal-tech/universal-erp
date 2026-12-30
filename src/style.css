@@ -46,3 +46,44 @@
 .main footer{font-size:9px}
 @media(max-width:1150px){.main{max-width:none;width:calc(100% - 48px);padding:26px 0}}
 @media(max-width:650px){.sidebar{display:none}.main{width:auto;padding:22px 15px}.main .hero{min-height:165px;padding:22px}.main .hero-art{display:none}.main .branch-form{grid-template-columns:1fr}.main header{align-items:flex-start;flex-direction:column}.main .account{align-items:center;flex-direction:row}}
+
+
+/* Full-width, readable company workspace layout */
+.sidebar{width:230px;padding:26px 16px}
+.main{width:100%;max-width:none;margin:0;padding:34px clamp(24px,3vw,56px)}
+.main header{margin-bottom:26px}
+.main h1{font-size:28px}
+.main .eyebrow{font-size:10px;letter-spacing:1.7px}
+.main header p{font-size:13px}
+.main .account{font-size:12px}
+.main .hero{min-height:235px;padding:32px 38px;border-radius:18px}
+.main .hero h2{font-size:30px;line-height:1.2;margin:15px 0 10px}
+.main .hero p{font-size:13px}
+.main .hero-art{width:220px}
+.main .core{width:67px;height:67px;border-radius:22px;font-size:34px}
+.main .o1{width:190px;height:110px}
+.main .o2{width:145px;height:180px}
+.main .section-head{margin:31px 0 15px}
+.main .section-head h2{font-size:17px}
+.main .section-head p{font-size:13px}
+.main .status{font-size:11px;padding:7px 11px}
+.main .panel{padding:19px;border-radius:13px}
+.main .panel-heading{margin-bottom:17px}
+.main .panel-heading h2{font-size:16px}
+.main .panel-heading p{font-size:11px}
+.main .module-icon{width:34px;height:34px;border-radius:10px;font-size:17px}
+.main .branch-form{grid-template-columns:minmax(180px,1fr) minmax(130px,.7fr) minmax(220px,1.2fr) auto;gap:10px}
+.main .branch-form label{font-size:11px}
+.main .branch-form input{padding:11px 12px;font-size:12px}
+.main .branch-form .primary{padding:11px 15px;font-size:12px}
+.main .branch-row{padding:12px 2px}
+.main .branch-row b{font-size:12px}
+.main .branch-row small{font-size:10px}
+.main .branch-row>span{font-size:10px}
+.main #audit-logs .branch-row{padding:12px 2px}
+.main #audit-logs .branch-row b{font-size:12px}
+.main #audit-logs .branch-row small{font-size:10px}
+.main #audit-logs .branch-row>span{font-size:10px}
+.main footer{font-size:10px}
+@media(max-width:900px){.main{padding:26px 22px}.main .branch-form{grid-template-columns:1fr 1fr}.main .branch-form button{align-self:end}}
+@media(max-width:650px){.sidebar{display:none}.main{width:auto;padding:22px 15px}.main .hero{min-height:165px;padding:22px}.main .hero-art{display:none}.main .branch-form{grid-template-columns:1fr}.main header{align-items:flex-start;flex-direction:column}.main .account{align-items:center;flex-direction:row}}
