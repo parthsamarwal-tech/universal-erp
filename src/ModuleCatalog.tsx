@@ -1,0 +1,21 @@
+import { useEffect, useState } from "react";
+import type { User } from "firebase/auth";
+
+type Module = { moduleKey:string; moduleName:string; category:string; description:string|null; screenCount:number; fieldCount:number };
+type Screen = { screenKey:string; screenName:string; fieldCount:number };
+type Field = { fieldKey:string; fieldLabel:string; dataType:string; required:number; optionsJson:string|null; validationJson:string|null; displayOrder:number };
+const API=(import.meta.env.VITE_API_BASE_URL||"").replace(/\\/$/,"");
+export default function ModuleCatalog({user,tenantId}:{user:User;tenantId:string}) {
+ const [modules,setModules]=useState<Module[]>([]),[screens,setScreens]=useState<Screen[]>([]),[fields,setFields]=useState<Field[]>([]);
+ const [moduleKey,setModuleKey]=useState(""),[screenKey,setScreenKey]=useState(""),[loading,setLoading]=useState(true),[error,setError]=useState("");
+ async function request<T>(query=""):Promise<T>{
+  const token=await user.getIdToken();
+  const response=await fetch(`${API}/api/admin/tenants/${tenantId}/module-catalog${query}`,{headers:{authorization:`Bearer ${token}`}});
+  const data=await response.json(); if(!response.ok)throw new Error(data.error||"Catalogue request failed"); return data as T;
+ }
+ useEffect(()=>{let live=true;setLoading(true);request<{modules:Module[]}>().then(x=>{if(live)setModules(x.modules)}).catch(e=>{if(live)setError(e instanceof Error?e.message:"Unable to load catalogue")}).finally(()=>{if(live)setLoading(false)});return()=>{live=false}},[tenantId,user]);
+ useEffect(()=>{if(!moduleKey){setScreens([]);setFields([]);return}let live=true;setScreenKey("");setFields([]);request<{screens:Screen[]}>(`?module=${encodeURIComponent(moduleKey)}`).then(x=>{if(live)setScreens(x.screens)}).catch(e=>{if(live)setError(e instanceof Error?e.message:"Unable to load screens")});return()=>{live=false}},[moduleKey,tenantId,user]);
+ useEffect(()=>{if(!moduleKey||!screenKey){setFields([]);return}let live=true;request<{fields:Field[]}>(`?module=${encodeURIComponent(moduleKey)}&screen=${encodeURIComponent(screenKey)}`).then(x=>{if(live)setFields(x.fields)}).catch(e=>{if(live)setError(e instanceof Error?e.message:"Unable to load fields")});return()=>{live=false}},[moduleKey,screenKey,tenantId,user]);
+ return <section className="panel" id="module-catalog"><div className="panel-heading"><div><h2>ERP Module & Field Catalogue</h2><p>Browse workbook-imported modules, screens and configured field definitions.</p></div><span className="module-icon c4">▤</span></div>
+ {error&&<div className="notice" role="alert">{error}</div>}{loading?<p className="empty">Loading catalogue…</p>:<><div className="stats"><article><span>Modules</span><strong>{modules.length}</strong><small>Active module definitions</small></article><article><span>Screens</span><strong>{modules.reduce((n,m)=>n+Number(m.screenCount||0),0)}</strong><small>Across all modules</small></article><article><span>Fields</span><strong>{modules.reduce((n,m)=>n+Number(m.fieldCount||0),0).toLocaleString()}</strong><small>Configured field definitions</small></article></div><div className="branch-form"><label>Module<select value={moduleKey} onChange={e=>setModuleKey(e.target.value)}><option value="">Select module</option>{modules.map(m=><option key={m.moduleKey} value={m.moduleKey}>{m.category} · {m.moduleName}</option>)}</select></label><label>Screen<select value={screenKey} onChange={e=>setScreenKey(e.target.value)} disabled={!moduleKey}><option value="">Select screen</option>{screens.map(s=><option key={s.screenKey} value={s.screenKey}>{s.screenName} ({s.fieldCount})</option>)}</select></label></div>{moduleKey&&<div className="branch-list">{screens.map(s=><button key={s.screenKey} className="tenant-select" onClick={()=>setScreenKey(s.screenKey)}><b>{s.screenName}</b><small>{s.fieldCount} fields · {s.screenKey}</small></button>)}</div>}{screenKey&&<div className="branch-list"><h3>Field definitions ({fields.length})</h3>{fields.map(f=><div className="branch-row" key={f.fieldKey}><div><b>{f.fieldLabel} {f.required===1&&<span className="tenant-state active">Required</span>}</b><small>{f.fieldKey} · {f.dataType}</small></div><span>{f.optionsJson?"Options configured":""}</span></div>)}</div>}</>}</section>;
+}
